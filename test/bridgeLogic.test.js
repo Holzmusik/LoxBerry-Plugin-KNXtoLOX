@@ -108,6 +108,9 @@ test('Punkt 8: Gesamtzustand', () => {
   assert.deepEqual(L.assessHealth(base), { ok: true, reasons: [] });
   assert.equal(L.assessHealth({ ...base, mqtt: false }).ok, false);
   assert.equal(L.assessHealth({ ...base, lox: false }).ok, false);
+  assert.equal(L.assessHealth({ ...base, loxStates: false }).ok, false, 'angemeldet, aber keine Zustaende');
+  assert.deepEqual(L.assessHealth({ ...base, loxStates: false }).reasons, ['Loxone sendet keine Zustaende']);
+  assert.deepEqual(L.assessHealth({ ...base, lox: false, loxStates: false }).reasons, ['Loxone nicht verbunden'], 'nicht doppelt melden');
   assert.equal(L.assessHealth({ ...base, knxService: 'failed' }).ok, false);
   assert.equal(L.assessHealth({ ...base, knxService: undefined }).ok, true, 'Dienststatus unbekannt -> nicht gewertet');
   assert.equal(L.assessHealth({ ...base, lastKnxRx: 0 }).ok, false, 'noch nie etwas empfangen');

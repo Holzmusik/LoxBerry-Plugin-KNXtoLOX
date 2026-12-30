@@ -396,6 +396,10 @@ async function main() {
     'Token-Enc', // RSA+AES-verschlüsselte Token-Auth (Firmware 9.x+)
     30000
   );
+  // node-lox-ws-api setzt _reconnect_time nie -> setTimeout(..., undefined) =
+  // 0 ms, also Dauerschleife ohne Pause, solange der Miniserver neu startet
+  // (2026-12-30: ~1700 Zeilen in bridge.log). Gleiche Loesung wie MiraiPanel.
+  loxApi._reconnect_time = 5000;
 
   // Punkt 1: Initial-Dump nach jeder Authentifizierung nicht blind auf den
   // Bus schreiben. Gemerkte Werte vom letzten Bridge-Lauf laden.
@@ -417,8 +421,28 @@ async function main() {
   }
 
   let loxAuthorized = false;
+  // Angemeldet heisst noch nicht, dass Zustaende kommen: die Lib holt erst
+  // LoxAPPversion3 und LoxAPP3.json und schaltet danach EINMAL die
+  // Zustandsmeldungen ein (enablebinstatusupdate). Bleibt eine Antwort aus
+  // (Miniserver startet nach dem Speichern noch), wiederholt sie das nicht -
+  // die Bridge war dann angemeldet, bekam aber nie wieder einen Zustand
+  // (2026-12-30 nach Speichern in den V2). Bleiben nach der Anmeldung
+  // LOX_STATE_TIMEOUT_MS lang alle Zustaende aus, wird neu verbunden.
+  const LOX_STATE_TIMEOUT_MS = 60000;
+  let loxStates = false;
+  let stateWatchdog = null;
   loxApi.on('authorized',       () => {
     loxAuthorized = true;
+    loxStates = false;
+    clearTimeout(stateWatchdog);
+    stateWatchdog = setTimeout(() => {
+      if (loxAuthorized && !loxStates) {
+        console.error('[lox] Angemeldet, aber keine Zustaende vom Miniserver - Verbindung wird neu aufgebaut');
+        // close() schliesst den WebSocket, dessen close-Ereignis loest in
+        // der Lib reconnect() aus (nach _reconnect_time).
+        loxApi.close();
+      }
+    }, LOX_STATE_TIMEOUT_MS);
     loxFilter.newConnection();
     readAllInputs('Loxone verbunden');
     console.log('[lox] Authentifiziert ✓ (Initial-Dump wird nur bei Aenderung bzw. send_on_connect weitergegeben)');
@@ -426,7 +450,10 @@ async function main() {
   loxApi.on('auth_failed',      () => { loxAuthorized = false; console.error('[lox] Authentifizierung fehlgeschlagen'); });
   loxApi.on('connect_failed',   () => { loxAuthorized = false; console.error('[lox] Verbindung fehlgeschlagen'); });
   loxApi.on('connection_error', (e) => console.error('[lox] Fehler:', e && e.message || e));
-  loxApi.on('close',            () => { loxAuthorized = false; console.warn('[lox] Verbindung getrennt'); });
+  loxApi.on('close',            () => { loxAuthorized = false; loxStates = false; clearTimeout(stateWatchdog); console.warn('[lox] Verbindung getrennt'); });
+  // close() ohne bestehenden WebSocket meldet nur close_failed und baut NICHT
+  // neu auf - dann den Neuaufbau direkt anstossen.
+  loxApi.on('close_failed',     () => { console.warn('[lox] Schliessen nicht moeglich (keine Verbindung) - baue neu auf'); loxApi.reconnect(); });
   loxApi.on('reconnect',        () => console.log('[lox] Reconnect…'));
 
   const pendingCommands = new Map();
@@ -485,6 +512,7 @@ async function main() {
   }
 
   function handleLoxUpdate(uuid, value) {
+    loxStates = true; // Zustandsmeldungen laufen (siehe stateWatchdog)
     const key = uuid.toLowerCase();
     const sentAt = pendingCommands.get(key);
     if (sentAt !== undefined) {
@@ -586,6 +614,7 @@ async function main() {
     const health = assessHealth({
       mqtt: mqttClient.connected,
       lox: loxAuthorized,
+      loxStates,
       knxService: knxServiceState,
       lastKnxRx,
       now: Date.now(),
@@ -607,6 +636,7 @@ async function main() {
         reasons: health.reasons,
         mqtt: mqttClient.connected,
         lox: loxAuthorized,
+        lox_states: loxStates,
         knx_service: knxServiceState || null,
         last_knx_rx: lastKnxRx ? localTimestampOf(new Date(lastKnxRx)) : null,
         last_knx_addr: lastKnxAddr || null,

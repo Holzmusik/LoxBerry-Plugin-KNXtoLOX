@@ -141,10 +141,14 @@ class ReadQueue {
 // knxTimeoutSec Sekunden muss mindestens ein Telegramm vom Bus angekommen
 // sein (z.B. Antworten auf zyklische Leseanfragen). knxTimeoutSec 0 = diese
 // Pruefung aus.
-function assessHealth({ mqtt, lox, knxService, lastKnxRx, now, knxTimeoutSec }) {
+// loxStates (Standard true): angemeldet UND seitdem mindestens ein Zustand
+// vom Miniserver empfangen - "angemeldet" allein reicht nicht, siehe
+// stateWatchdog in bridge.js.
+function assessHealth({ mqtt, lox, loxStates = true, knxService, lastKnxRx, now, knxTimeoutSec }) {
   const reasons = [];
   if (!mqtt) reasons.push('MQTT getrennt');
   if (!lox) reasons.push('Loxone nicht verbunden');
+  else if (!loxStates) reasons.push('Loxone sendet keine Zustaende');
   if (knxService !== undefined && knxService !== 'active') reasons.push(`knx-mqtt ${knxService || 'unbekannt'}`);
   if (knxTimeoutSec > 0) {
     if (!lastKnxRx) reasons.push('noch kein KNX-Telegramm empfangen');
