@@ -315,6 +315,32 @@ print <<'HTML';
     </div>
 
     <div class="card">
+      <div class="card-title">Verschlüsselung (TLS)</div>
+      <div class="checkfield"><div class="toggle" id="mqtt_tls" onclick="toggleSwitch('mqtt_tls')"></div><label onclick="toggleSwitch('mqtt_tls')">MQTT über TLS (verschlüsselt)</label></div>
+      <div class="hint">Gilt für beide Dienste (knx-mqtt und die Loxone-Bridge). Empfohlen, sobald der Broker einen TLS-Zugang anbietet (meist Port 8883).</div>
+      <div id="tls-fields">
+        <div class="divider"></div>
+        <div class="row">
+          <div class="field" style="max-width:160px"><label>TLS-Port</label><input type="number" id="mqtt_tls_port" data-role="none" placeholder="8883"></div>
+          <div class="field"><label>Broker-Adresse laut Zertifikat (nur falls nötig)</label><input type="text" id="mqtt_tls_host" data-role="none" placeholder="leer = Host aus LoxBerry"></div>
+        </div>
+        <div class="hint">Ist das Zertifikat des Brokers auf eine andere IP oder einen anderen Namen ausgestellt als den Host aus LoxBerrys MQTT-Konfiguration (z.B. dort "localhost", Zertifikat auf die LAN-IP), diese Adresse hier eintragen - beide Dienste verbinden sich dann direkt damit.</div>
+        <label style="font-size:13px;font-weight:600">Broker- bzw. CA-Zertifikat</label>
+        <div id="ca-info" class="hint" style="margin:6px 0">...</div>
+        <div class="btn-group">
+          <input type="file" id="ca-file" data-role="none" accept=".pem,.crt,.cer,.der" style="display:none" onchange="uploadCa(this)">
+          <button class="btn btn-secondary" onclick="document.getElementById('ca-file').click()">Zertifikat hochladen</button>
+          <button class="btn btn-secondary" id="btn-ca-remove" onclick="removeCa()">Zertifikat entfernen</button>
+        </div>
+        <div class="hint">Für einen Broker mit selbst ausgestelltem Zertifikat (z.B. LoxBerrys Mosquitto) dessen Zertifikat bzw. CA-Datei hochladen. Ohne Upload gelten die öffentlichen Zertifizierungsstellen. Zertifikate werden immer geprüft. Nach Upload oder Entfernen speichern - erst dann übernehmen die Dienste die Änderung.</div>
+      </div>
+      <div class="divider"></div>
+      <div class="btn-group"><button class="btn btn-secondary" onclick="testMqtt()">Verbindung testen</button></div>
+      <div class="hint">Der Test nutzt die <strong>gespeicherten</strong> Einstellungen - vorher speichern.</div>
+      <div id="mqtt-test-result"></div>
+    </div>
+
+    <div class="card">
       <div class="card-title">Verhalten Loxone &lt;-&gt; KNX</div>
       <div class="field">
         <label>Schreib-Topic fuer Loxone (MQTT -&gt; KNX)</label>
@@ -534,8 +560,8 @@ function clientLog(line) {
 async function api(action, opts) {
   opts = opts || {};
   const url = API + '?action=' + encodeURIComponent(action);
-  const init = { method: opts.method || 'GET' };
-  if (opts.body) { init.body = JSON.stringify(opts.body); init.headers = {'Content-Type':'application/json'}; }
+  const init = { method: opts.method || 'GET', headers: {'X-KNXtoLOX': '1'} };
+  if (opts.body) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   clientLog('-> ' + (init.method) + ' action=' + action + (opts.body ? ' body=' + JSON.stringify(opts.body).slice(0, 200) : ''));
   let res, text;
   try {
@@ -580,7 +606,9 @@ document.getElementById('bus_mode').addEventListener('change', (e) => {
 
 // Eigener Toggle statt <input type=checkbox> (siehe CSS-Kommentar bei
 // .kx-app .toggle) - Zustand liegt im data-checked-Attribut.
-function toggleSwitch(id) { setToggled(id, !isToggled(id)); }
+function toggleSwitch(id) { setToggled(id, !isToggled(id)); applyTlsVisibility(); }
+function applyTlsVisibility() { const el = document.getElementById('tls-fields'); if (el) el.style.display = isToggled('mqtt_tls') ? '' : 'none'; }
+function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function isToggled(id) { const el = document.getElementById(id); return el && el.dataset.checked === 'true'; }
 function setToggled(id, val) { const el = document.getElementById(id); if (el) el.dataset.checked = val ? 'true' : 'false'; }
 
@@ -604,6 +632,9 @@ function currentConfigForm() {
     date_addr: document.getElementById('date_addr').value.trim(),
     loxone_msno: parseInt(document.getElementById('loxone_msno').value || '1', 10),
     mqtt_write_prefix: document.getElementById('mqtt_write_prefix').value.trim() || 'knxlox/write/',
+    mqtt_tls: isToggled('mqtt_tls'),
+    mqtt_tls_port: parseInt(document.getElementById('mqtt_tls_port').value || '8883', 10),
+    mqtt_tls_host: document.getElementById('mqtt_tls_host').value.trim(),
     read_on_connect: isToggled('read_on_connect'),
     read_rate: numField('read_rate', 10),
     echo_window_ms: numField('echo_window_ms', 1000),
@@ -660,6 +691,11 @@ function fillConfigForm(c) {
   document.getElementById('knxd_ets_port').value = k.ets_port || 6720;
   document.getElementById('knxd_local_ip_port').value = k.local_ip_port || 3671;
   document.getElementById('mqtt-broker-info').textContent = 'MQTT-Broker (aus LoxBerry): ' + (c.mqtt_broker || 'nicht konfiguriert');
+  setToggled('mqtt_tls', !!c.mqtt_tls);
+  document.getElementById('mqtt_tls_port').value = c.mqtt_tls_port || 8883;
+  document.getElementById('mqtt_tls_host').value = c.mqtt_tls_host || '';
+  applyTlsVisibility();
+  LOCAL_BROKER_HOST = (c.mqtt_broker || '').replace(/:\d+$/, '');
   if (k.device) {
     const sel = document.getElementById('knxd_device');
     if (![...sel.options].some(o => o.value === k.device)) {
@@ -907,7 +943,7 @@ async function uploadForm(action, fd) {
   clientLog('-> POST (multipart) action=' + action);
   let res, text;
   try {
-    res = await fetch(API + '?action=' + encodeURIComponent(action), { method: 'POST', body: fd });
+    res = await fetch(API + '?action=' + encodeURIComponent(action), { method: 'POST', headers: {'X-KNXtoLOX': '1'}, body: fd });
     text = await res.text();
   } catch (e) {
     clientLog('<- ' + action + ': NETZWERKFEHLER ' + e.message);
@@ -1051,9 +1087,71 @@ async function step(name, fn) {
   }
 }
 
+// ── MQTT über TLS (wie MiraiBase/abfallio) ──────────────────────────────────
+let LOCAL_BROKER_HOST = '';
+async function loadCaInfo() {
+  const r = await api('mqtt_ca_info');
+  const el = document.getElementById('ca-info');
+  document.getElementById('btn-ca-remove').style.display = r && r.info ? '' : 'none';
+  if (!r || !r.info) { el.textContent = 'Kein Zertifikat hochgeladen (es gelten die öffentlichen Zertifizierungsstellen).'; return; }
+  const i = r.info;
+  el.innerHTML = '<strong>' + escHtml(i.subject) + '</strong>' + (i.is_ca ? ' (Zertifizierungsstelle)' : (i.self_signed ? ' (selbst ausgestellt)' : ', ausgestellt von ' + escHtml(i.issuer))) +
+    '<br>gültig für: <span class="mono">' + escHtml((i.names || []).join(', ') || '-') + '</span><br>gültig bis: ' + escHtml(i.valid_to) + (i.expired ? ' <span class="badge">abgelaufen</span>' : '');
+}
+async function uploadCa(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (!f) return;
+  if (f.size > 65536) { toast('Datei zu groß - das ist kein Zertifikat', false); return; }
+  const fd = new FormData();
+  fd.append('ca', f);
+  fd.append('host', document.getElementById('mqtt_tls_host').value.trim() || LOCAL_BROKER_HOST);
+  clientLog('-> POST action=mqtt_ca_upload (' + f.name + ')');
+  let r;
+  try { r = await (await fetch(API + '?action=mqtt_ca_upload', { method: 'POST', headers: {'X-KNXtoLOX': '1'}, body: fd })).json(); }
+  catch (e) { r = { success: false, code: 'upload_failed' }; }
+  if (!r.success) { toast({ too_large: 'Datei zu groß', not_a_certificate: 'Die Datei enthält kein Zertifikat (.crt/.pem erwartet)' }[r.code] || 'Hochladen fehlgeschlagen', false); return; }
+  if (r.suggested_host && !document.getElementById('mqtt_tls_host').value) {
+    document.getElementById('mqtt_tls_host').value = r.suggested_host;
+    toast('Zertifikat gespeichert. Es ist auf „' + r.suggested_host + '“ ausgestellt - als Broker-Adresse eingetragen, bitte speichern.', true);
+  } else toast('Zertifikat gespeichert - jetzt speichern und Verbindung testen', true);
+  loadCaInfo();
+}
+async function removeCa() {
+  if (!confirm('Hochgeladenes Zertifikat entfernen?')) return;
+  const r = await api('mqtt_ca_remove', { method: 'POST', body: {} });
+  toast(r.success ? 'Zertifikat entfernt - bitte speichern' : 'Fehler', !!r.success);
+  loadCaInfo();
+}
+const MQTT_TEST_TEXT = {
+  tls_untrusted: 'Das Zertifikat des Brokers ist nicht vertrauenswürdig. Das passende Broker- bzw. CA-Zertifikat hochladen.',
+  tls_name: 'Das Zertifikat des Brokers ist auf eine andere Adresse ausgestellt als den eingetragenen Host - die Adresse aus dem Zertifikat als "Broker-Adresse laut Zertifikat" eintragen.',
+  tls_expired: 'Das Zertifikat des Brokers ist abgelaufen oder noch nicht gültig (auch die Uhrzeit des LoxBerry prüfen).',
+  tls_on_plain_port: 'Unter diesem Port antwortet der Broker unverschlüsselt. TLS-Port prüfen (meist 8883).',
+  plain_on_tls_port: 'Der Broker hat die Verbindung sofort beendet - vermutlich ist das ein TLS-Port. TLS einschalten.',
+  auth: 'Der Broker hat Benutzername oder Passwort abgelehnt.',
+  refused: 'Unter dieser Adresse und diesem Port nimmt niemand Verbindungen an.',
+  unreachable: 'Der Broker-Host ist nicht erreichbar (Name oder Adresse prüfen).',
+  timeout: 'Keine Antwort vom Broker (Firewall, falscher Port?).',
+  ca_file: 'Das hochgeladene Zertifikat ist nicht lesbar - bitte neu hochladen.',
+  other: 'Verbindung fehlgeschlagen.',
+};
+async function testMqtt() {
+  const el = document.getElementById('mqtt-test-result');
+  el.innerHTML = '<div class="hint">Teste Verbindung ...</div>';
+  const r = await api('mqtt_test');
+  if (r.ok) { el.innerHTML = '<div class="status-bar"><span class="status-dot ok"></span><span>Verbindung OK: ' + escHtml(r.broker) + (r.tls ? ' (verschlüsselt)' : ' (unverschlüsselt)') + '</span></div>'; return; }
+  let html = '<div class="status-bar"><span class="status-dot err"></span><span>' + escHtml(MQTT_TEST_TEXT[r.kind] || MQTT_TEST_TEXT.other) + '</span></div>';
+  if (r.suggested_host) html += '<div class="hint">Das Zertifikat ist auf <strong>' + escHtml(r.suggested_host) + '</strong> ausgestellt. <button class="btn btn-secondary" onclick="applyTlsHost(\'' + escHtml(r.suggested_host) + '\')">als Broker-Adresse übernehmen</button></div>';
+  html += '<div class="hint mono" style="font-size:11px">' + escHtml(r.broker || '') + ' - ' + escHtml(r.message || r.error || '') + '</div>';
+  el.innerHTML = html;
+}
+function applyTlsHost(n) { document.getElementById('mqtt_tls_host').value = n; toast('Übernommen - bitte speichern und erneut testen', true); }
+
 (async function init() {
   document.getElementById('ui-build').textContent = UI_BUILD;
   await step('config', loadConfig);
+  await step('mqtt-ca', loadCaInfo);
   await step('miniservers', loadMiniservers);
   await step('knxd_devices', loadKnxdDevices);
   await step('groupaddresses', loadGaRows);

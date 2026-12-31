@@ -56,6 +56,11 @@ sub applog {
 my $cfgfile        = "$lbpconfigdir/config.yaml";
 my $gafile         = "$lbpconfigdir/groupaddresses.yaml";
 my $bridgejsonfile = "$lbpconfigdir/bridge.json";
+# MQTT-TLS: hochgeladenes Broker-/CA-Zertifikat, von bin/bridge.js UND
+# knx-mqtt (config.yaml tlsCa) genutzt; preupgrade.sh sichert es mit.
+my $CAFILE         = "$lbpconfigdir/mqtt-ca.pem";
+my $MQTTTLS_JS     = "$lbpbindir/mqtttls.js";
+my $NODE_BIN       = -x '/usr/bin/node' ? '/usr/bin/node' : (-x '/usr/local/bin/node' ? '/usr/local/bin/node' : 'node');
 my $loxcache       = "$lbpdatadir/lox_structure.json";
 my $activityfile   = "/dev/shm/knxmqtt-activity.json"; # von bin/bridge.js geschrieben (RAM/tmpfs, siehe dessen recordActivity())
 my $enginelogfile  = "$lbplogdir/knxmqtt.log"; # knx-mqtt (Go-Binary), siehe templates/.../knxmqtt.service
@@ -217,6 +222,10 @@ my %SETTINGS_DEFAULTS = (
     heartbeat_interval => 30,              # Punkt 8: Sekunden
     heartbeat_probe_addr => '',            # Punkt 8: GA, die jedes Intervall gelesen wird (muss antworten)
     knx_timeout        => 300,             # Punkt 8: Sekunden ohne Bus-Telegramm bis "gestoert", 0 = aus
+    # MQTT ueber TLS (Web-UI, Seite MQTT) - siehe bin/mqtttls.js
+    mqtt_tls           => JSON::PP::false,
+    mqtt_tls_port      => 8883,
+    mqtt_tls_host      => '',              # leer = Host aus general.json
     knxd         => {
         device => '/dev/ttyAMA0', own_addr => '0.0.1', pool_start => '0.0.2',
         pool_size => 10, cache => JSON::PP::true, loglevel => 'error', send_delay => 0,
@@ -252,6 +261,14 @@ sub save_settings {
     my %s = (%SETTINGS_DEFAULTS, %$body);
     $s{loxone} = { msno => ($body->{loxone_msno} || 1) + 0 };
     delete $s{loxone_msno};
+    $s{mqtt_tls} = $s{mqtt_tls} ? JSON::PP::true : JSON::PP::false;
+    my $tp = int($s{mqtt_tls_port} // 8883);
+    $s{mqtt_tls_port} = ($tp >= 1 && $tp <= 65535) ? $tp : 8883;
+    my $th = $s{mqtt_tls_host} // '';
+    $th =~ s/^\s+|\s+$//g;
+    err('Ungueltige Broker-Adresse fuer TLS (nur Buchstaben, Ziffern, Punkt, Doppelpunkt und Bindestrich)')
+        unless $th eq '' || $th =~ /^[A-Za-z0-9.:-]{1,253}$/;
+    $s{mqtt_tls_host} = $th;
     open(my $fh, '>', $bridgejsonfile) or err("Konnte bridge.json nicht schreiben: $!");
     print $fh JSON::PP->new->utf8->pretty->canonical->encode(\%s);
     close $fh;
@@ -317,6 +334,19 @@ sub build_config_yaml {
 
     my $broker = mqtt_broker_conn();
     my $mqtt_url  = $broker ? "tcp://$broker->{host}:$broker->{port}" : 'tcp://127.0.0.1:1883';
+    # MQTT ueber TLS: gleiche Ziel-Berechnung wie bin/mqtttls.js brokerTarget().
+    # knx-mqtt wendet tlsCa NUR an, wenn tlsCa, tlsCert UND tlsKey gesetzt
+    # sind (internal/mqtt/client.go beim festgeschriebenen Commit) - ohne
+    # Client-Zertifikat deshalb tlsCert/tlsKey als leere Werte. Einen
+    # abweichenden Servernamen kann knx-mqtt nicht pruefen: mqtt_tls_host
+    # wird deshalb direkt als Verbindungsadresse genutzt.
+    my $mqtt_tls_yaml = '';
+    if ($f->{mqtt_tls}) {
+        my $h = length($f->{mqtt_tls_host} // '') ? $f->{mqtt_tls_host} : ($broker ? $broker->{host} : '127.0.0.1');
+        $h = "[$h]" if $h =~ /:/;
+        $mqtt_url = "ssl://$h:" . ($f->{mqtt_tls_port} || 8883);
+        $mqtt_tls_yaml = "  tlsCa: " . yaml_str($CAFILE) . "\n  tlsCert: \"\"\n  tlsKey: \"\"\n" if -s $CAFILE;
+    }
     my $mqtt_user = $broker ? $broker->{user} : '';
     my $mqtt_pass = $broker ? $broker->{pass} : '';
 
@@ -360,6 +390,7 @@ mqtt:
   topicPrefix: @{[ yaml_str($topic_prefix) ]}
   qos: 0
   retain: false
+${mqtt_tls_yaml}
 YAML
 }
 
@@ -436,6 +467,22 @@ sub save_ga_rows {
 my $action = $cgi->url_param('action') // '';
 my $method = $ENV{REQUEST_METHOD} // 'GET';
 
+# CSRF-Schutz: schreibende Aufrufe nur mit eigenem Header. Den setzt nur die
+# eigene Web-UI (fetch); ein Formular auf einer fremden Seite kann ihn nicht
+# mitschicken, ein fremdes fetch() scheitert am CORS-Preflight.
+if ($method ne 'GET' && $method ne 'HEAD' && ($ENV{HTTP_X_KNXTOLOX} // '') ne '1') {
+    print JSON::PP->new->utf8->encode({ error => 'forbidden' });
+    exit 0;
+}
+
+# JSON-Ausgabe von bin/mqtttls.js (undef bei kaputter Ausgabe).
+sub run_mqtttls {
+    my (@args) = @_;
+    my (undef, $o) = run_capture($NODE_BIN, $MQTTTLS_JS, @args);
+    my $r = eval { JSON::PP->new->utf8->decode($o // '') };
+    return ref($r) eq 'HASH' ? $r : undef;
+}
+
 # Debug-Logging: jeder Request landet in api.log, unabhaengig vom Ergebnis -
 # damit man am Log ablesen kann, ob ein Klick im Browser ueberhaupt beim
 # Server ankommt (statt zu raten, ob es ein Frontend- oder Backend-Problem ist).
@@ -494,6 +541,42 @@ if ($action eq 'config') {
 }
 elsif ($action eq 'miniservers') {
     out(miniserver_list());
+}
+# -- MQTT ueber TLS (wie MiraiBase/abfallio) --------------------------------
+# Nach Upload/Entfernen muss gespeichert werden: erst dann wird config.yaml
+# (knx-mqtt) neu geschrieben und beide Dienste neu gestartet.
+elsif ($action eq 'mqtt_ca_upload') {
+    err('Nur per POST') unless $method eq 'POST';
+    my $up = $cgi->upload('ca');
+    out({ success => JSON::PP::false, code => 'upload_failed' }) unless $up;
+    my $data = '';
+    binmode $up;
+    read($up, $data, 65537);
+    out({ success => JSON::PP::false, code => 'too_large' }) if length($data) > 65536;
+    my $tmp = "$lbpconfigdir/.mqtt-ca-upload.$$";
+    open(my $fh, '>:raw', $tmp) or out({ success => JSON::PP::false, code => 'upload_failed' });
+    print $fh $data;
+    close $fh;
+    my $host = $cgi->param('host') // '';
+    $host = '' unless $host =~ /^[A-Za-z0-9.:\[\]-]{1,253}$/;
+    my $res = run_mqtttls('ca-import', $tmp, $CAFILE, $host);
+    unlink $tmp;
+    out({ success => JSON::PP::false, code => 'upload_failed' }) unless $res;
+    applog("MQTT-TLS: Zertifikat gespeichert ($res->{info}{subject})") if $res->{success};
+    out($res);
+}
+elsif ($action eq 'mqtt_ca_info') {
+    out({ path => '', info => undef }) unless -s $CAFILE;
+    out(run_mqtttls('ca-info', $CAFILE) || { path => $CAFILE, info => undef });
+}
+elsif ($action eq 'mqtt_ca_remove') {
+    err('Nur per POST') unless $method eq 'POST';
+    unlink $CAFILE if -f $CAFILE;
+    applog('MQTT-TLS: Zertifikat entfernt');
+    out({ success => JSON::PP::true });
+}
+elsif ($action eq 'mqtt_test') {
+    out(run_mqtttls('mqtt-test', $lbpconfigdir) || { ok => JSON::PP::false, kind => 'other', message => 'Keine Antwort vom Verbindungstest' });
 }
 elsif ($action eq 'mqtt_info') {
     my $broker = mqtt_broker_conn();

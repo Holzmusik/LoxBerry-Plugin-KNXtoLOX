@@ -124,6 +124,35 @@ arbeiten mit den reinen Wert-Bytes.
 
 Tests ohne Bus: `node --test test/*.test.js` (bzw. `npm test` in `bin/`).
 
+## MQTT über TLS
+
+Web-UI, Seite "MQTT", Karte "Verschlüsselung (TLS)" - gleiches Konzept wie
+MiraiBase, abfallio, froniusmqtt und EaseeMQTT, ohne Terminal. Gilt für
+**beide** Dienste: knx-mqtt (über `config.yaml`) und die Loxone-Bridge
+(`bin/bridge.js`). Logik in `bin/mqtttls.js` (aus abfallio übernommen).
+
+- Schalter "MQTT über TLS", TLS-Port (Standard 8883). Host und Zugangsdaten
+  kommen weiter aus LoxBerrys `general.json`.
+- "Broker-Adresse laut Zertifikat": nur nötig, wenn das Broker-Zertifikat auf
+  eine andere IP bzw. einen anderen Namen ausgestellt ist als der Host aus
+  `general.json` (z.B. dort `localhost`, Zertifikat auf die LAN-IP). knx-mqtt
+  kann keinen abweichenden Servernamen prüfen, deshalb verbinden sich beide
+  Dienste dann direkt mit dieser Adresse.
+- Broker- bzw. CA-Zertifikat hochladen (.pem/.crt/.der). Es wird geprüft und
+  als `mqtt-ca.pem` im Config-Ordner abgelegt und beim Plugin-Update
+  mitgesichert. knx-mqtt bekommt es als `tlsCa` (mit leerem `tlsCert`/
+  `tlsKey` - knx-mqtt wendet die CA sonst nicht an). Ohne Upload gelten die
+  öffentlichen Zertifizierungsstellen.
+- Zertifikate werden immer geprüft, mindestens TLS 1.2.
+- Nach Upload/Entfernen bzw. Ändern **speichern**: erst dann wird
+  `config.yaml` neu geschrieben und beide Dienste neu gestartet.
+- "Verbindung testen" verbindet sich einmal mit den gespeicherten
+  Einstellungen und meldet Fehler als verständlichen Satz. Auf der
+  Kommandozeile: `node bin/mqtttls.js mqtt-test <Config-Ordner>`.
+
+Schreibende Aufrufe von `api.cgi` verlangen den Header `X-KNXtoLOX: 1`
+(Schutz gegen Cross-Site-Requests von fremden Webseiten).
+
 ## ETS-Projekt-Import (`bin/knxproj_import.py`)
 
 Liest Gruppenadressen/DPT/Namen einmalig aus einer `.knxproj`-Datei aus

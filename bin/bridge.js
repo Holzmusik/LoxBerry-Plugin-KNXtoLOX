@@ -10,6 +10,7 @@ const {
 } = require('./bridgeLogic');
 const { execFile } = require('child_process');
 const loxberrylog = require('./loxberrylog');
+const mqtttls = require('./mqtttls');
 
 // ── Pfade: LoxBerry vs. lokale Entwicklung ─────────────────
 // Gleiches Muster wie MiraiPanel/bin/bridge.js: auf LoxBerry liegen bin/ und
@@ -204,7 +205,11 @@ async function main() {
   const loxConn  = loadMiniserverConn(cfg.loxone && cfg.loxone.msno);
   const mqttConn = loadMqttConn();
   console.log(`[bridge] Miniserver: ${loxConn.host}:${loxConn.port}`);
-  console.log(`[bridge] MQTT-Broker: ${mqttConn.host}:${mqttConn.port}`);
+  // TLS-Einstellungen aus bridge.json (Web-UI, Seite MQTT), siehe mqtttls.js
+  const mqttTarget = mqtttls.brokerTarget(cfg, mqttConn);
+  const mqttOpts = mqtttls.connectOptions(CFG_DIR, mqttTarget);
+  console.log(`[bridge] MQTT-Broker: ${mqttTarget.broker}`);
+  if (!mqttTarget.tls) console.warn('[mqtt] Verbindung unverschluesselt - TLS wird empfohlen (Web-UI, Seite MQTT)');
 
   const topicPrefix = (knxCfg.mqtt && knxCfg.mqtt.topicPrefix) || 'knx/';
   const { inputMap, outputMap } = buildMaps(gaRows);
@@ -248,8 +253,7 @@ async function main() {
 
   // ── MQTT Client ────────────────────────────────────────────
   const mqttClient = mqtt.connect({
-    host: mqttConn.host,
-    port: mqttConn.port,
+    ...mqttOpts,
     username: mqttConn.user,
     password: mqttConn.pass,
     clientId: 'knxlox-bridge',

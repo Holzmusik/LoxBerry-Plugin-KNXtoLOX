@@ -132,17 +132,16 @@ fi
 # Backup (preupgrade.sh laeuft dann gar nicht erst) - dann greift wie
 # bisher die mitgelieferte Default-Config unten.
 BACKUP_DIR="/tmp/knxmqtt-preupgrade-backup"
-if [ -f "$BACKUP_DIR/config.yaml" ]; then
-  cp -a "$BACKUP_DIR/config.yaml" "$CFGDIR/config.yaml"
-  echo "config.yaml aus Preupgrade-Backup wiederhergestellt"
-fi
-if [ -f "$BACKUP_DIR/bridge.json" ]; then
-  cp -a "$BACKUP_DIR/bridge.json" "$CFGDIR/bridge.json"
-  echo "bridge.json aus Preupgrade-Backup wiederhergestellt"
-fi
-if [ -f "$BACKUP_DIR/groupaddresses.yaml" ]; then
-  cp -a "$BACKUP_DIR/groupaddresses.yaml" "$CFGDIR/groupaddresses.yaml"
-  echo "groupaddresses.yaml aus Preupgrade-Backup wiederhergestellt"
+# Nur aus einem echten, von loxberry angelegten Verzeichnis (kein Symlink)
+# und nur regulaere Dateien (keine Symlinks) zurueckkopieren - postroot.sh
+# laeuft als root.
+if [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] && [ "$(stat -c %U "$BACKUP_DIR")" = "loxberry" ]; then
+  for f in config.yaml bridge.json groupaddresses.yaml mqtt-ca.pem; do
+    if [ -f "$BACKUP_DIR/$f" ] && [ ! -L "$BACKUP_DIR/$f" ]; then
+      cp --no-dereference --preserve=mode,timestamps "$BACKUP_DIR/$f" "$CFGDIR/$f"
+      echo "$f aus Preupgrade-Backup wiederhergestellt"
+    fi
+  done
 fi
 rm -rf "$BACKUP_DIR"
 

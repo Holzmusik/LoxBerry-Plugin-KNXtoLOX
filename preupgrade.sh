@@ -18,9 +18,13 @@ PFOLDER="${3:-knxmqtt}"
 CFGDIR="$LBHOMEDIR/config/plugins/$PFOLDER"
 BACKUP_DIR="/tmp/knxmqtt-preupgrade-backup"
 
-mkdir -p "$BACKUP_DIR"
-[ -f "$CFGDIR/config.yaml" ] && cp -a "$CFGDIR/config.yaml" "$BACKUP_DIR/config.yaml"
-[ -f "$CFGDIR/bridge.json" ] && cp -a "$CFGDIR/bridge.json" "$BACKUP_DIR/bridge.json"
-[ -f "$CFGDIR/groupaddresses.yaml" ] && cp -a "$CFGDIR/groupaddresses.yaml" "$BACKUP_DIR/groupaddresses.yaml"
+# Verzeichnis nur fuer loxberry lesbar (config.yaml enthaelt das
+# MQTT-Passwort); ein vorher von jemand anderem angelegtes Verzeichnis wird
+# verworfen.
+rm -rf "$BACKUP_DIR"
+install -d -m 700 "$BACKUP_DIR" || exit 0
+for f in config.yaml bridge.json groupaddresses.yaml mqtt-ca.pem; do
+  [ -f "$CFGDIR/$f" ] && cp -a "$CFGDIR/$f" "$BACKUP_DIR/$f"
+done
 
 exit 0
