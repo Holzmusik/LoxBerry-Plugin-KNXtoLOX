@@ -51,6 +51,10 @@ const PATHS = {
   loxValues: '/dev/shm/knxmqtt-loxvalues.json',
   // Gesamtzustand fuer die Status-Seite (Punkt 8), von api.cgi gelesen.
   health: '/dev/shm/knxmqtt-health.json',
+  // Letzte Werte je Zuordnung fuer die Seite "Zuordnungen" (api.cgi
+  // action=mappings): was kam zuletzt vom Bus, was ging an Loxone, welcher
+  // Loxone-Zustand kam, was ging auf den Bus - jeweils mit Zeit.
+  live: '/dev/shm/knxmqtt-live.json',
 };
 
 // Live-Aktivitaet fuer die Status-Seite: Ringpuffer der letzten Ereignisse
@@ -87,6 +91,24 @@ function recordActivity(direction, addr, dpt, value, labelOverride) {
   } catch (e) {
     console.warn('[activity] Konnte activity.json nicht schreiben:', e.message);
   }
+}
+
+// ── Letzte Werte je Zuordnung (Seite "Zuordnungen") ─────────────────────────
+//   knx:    GA      -> zuletzt vom Bus empfangener (dekodierter) Wert
+//   cmd:    UUID    -> zuletzt an Loxone gesendeter Wert (lox_input_uuid)
+//   lox:    UUID    -> zuletzt von Loxone gemeldeter Zustand (lox_output_uuid)
+//   knxout: GA      -> zuletzt auf den Bus geschriebener Wert
+// Gebuendelt geschrieben (hoechstens alle 2 s), nicht bei jedem Ereignis.
+const live = { knx: {}, cmd: {}, lox: {}, knxout: {} };
+let liveSaveTimer = null;
+function recordLive(kind, key, value) {
+  live[kind][key] = { v: String(value), ts: localTimestamp() };
+  if (liveSaveTimer) return;
+  liveSaveTimer = setTimeout(() => {
+    liveSaveTimer = null;
+    try { fs.writeFileSync(PATHS.live, JSON.stringify(live)); }
+    catch (e) { console.warn('[live] Konnte live.json nicht schreiben:', e.message); }
+  }, 2000);
 }
 
 function loadJson(file) {
@@ -387,6 +409,7 @@ async function main() {
       return;
     }
     recordActivity('knx->lox', addr, target.dpt, value);
+    recordLive('knx', addr, value);
     sendToLoxone(target.uuid, value);
   });
 
@@ -483,6 +506,7 @@ async function main() {
     try {
       pendingCommands.set(key, Date.now());
       loxApi.send_command(cmd);
+      recordLive('cmd', key, value);
     } catch (e) {
       pendingCommands.delete(key);
       console.error(`[cmd] send_command fehlgeschlagen für ${key}:`, e && e.message || e);
@@ -511,6 +535,7 @@ async function main() {
     const topic = joinTopic(topicPrefix, addr) + '/write-bytes';
     mqttClient.publish(topic, buf, { qos: (knxCfg.mqtt && knxCfg.mqtt.qos) || 0, retain: false });
     ownWrites.noteBusValue(addr, buf);
+    recordLive('knxout', addr, value);
     if (logLevel.enabled(logLevel.DEBUG)) console.log(`[knx] ${topic} <- ${value} (dpt ${dpt})`);
     recordActivity(source, addr, dpt, value);
   }
@@ -525,6 +550,7 @@ async function main() {
     }
     const target = outputMap.get(key);
     if (!target) return;
+    recordLive('lox', key, value);
     lastOut.set(target.addr, value);
     const send = loxFilter.shouldSend(key, value, target.sendOnConnect);
     scheduleLoxValuesSave();

@@ -125,6 +125,27 @@ print <<'HTML';
 .kx-app table.ga-table .ga-opts { display: grid; grid-template-columns: auto 64px; gap: 3px 6px; align-items: center; font-size: 11px; color: var(--txt2); white-space: nowrap; }
 .kx-app table.ga-table .ga-opts input[type=number] { padding: 4px 6px; font-size: 12px; }
 .kx-app table.ga-table .ga-opts input[type=checkbox] { width: auto; justify-self: start; }
+.kx-app .map-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.kx-app .map-toolbar input { flex: 1 1 260px; }
+.kx-app .map-toolbar select { flex: 0 0 auto; width: auto; }
+.kx-app table.map-table td { vertical-align: top; }
+.kx-app table.map-table tr.map-room td { background: var(--surf2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--txt2) !important; padding-top: 10px; }
+.kx-app .map-sub { font-size: 12px; color: var(--txt2); }
+.kx-app .map-live { font-size: 12px; color: var(--txt2); font-variant-numeric: tabular-nums; }
+.kx-app .map-live b { color: var(--txt); font-weight: 600; }
+.kx-app .pill { display: inline-block; padding: 1px 8px; border-radius: 20px; font-size: 11px; font-weight: 600; white-space: nowrap; margin-right: 6px; cursor: help; }
+.kx-app .pill.ok { background: rgba(109,172,32,.16); color: #5f9a1c; }
+.kx-app .pill.warn { background: rgba(202,138,4,.16); color: #b07806; }
+.kx-app .pill.err { background: rgba(220,38,38,.14); color: #c62828; }
+.kx-app .pill.off { background: var(--surf2); color: var(--txt2); }
+.kx-app .chip { display: inline-block; padding: 0 6px; border: 1px solid var(--brd); border-radius: 6px; font-size: 11px; color: var(--txt2); margin: 2px 4px 0 0; }
+@media print {
+  .kx-app .sidebar, .kx-app .map-toolbar, .kx-app .btn, .kx-app .toast { display: none !important; }
+  .kx-app .shell { border: none; }
+  .kx-app .main { padding: 0; overflow: visible; }
+  .kx-app table.map-table { font-size: 11px; }
+  .kx-app table.map-table tr { break-inside: avoid; }
+}
 .kx-app .health-reasons { margin-top: 6px; font-size: 13px; color: var(--danger); }
 .kx-app .dir-badge { display: inline-block; padding: 2px 9px; border-radius: 20px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .kx-app .dir-badge.knx-lox { background: rgba(109,172,32,.16); color: #8fd13f; }
@@ -189,6 +210,7 @@ print <<'HTML';
     <div class="nav-item" data-page="bus">Bus-Verbindung</div>
     <div class="nav-item" data-page="mqtt">MQTT</div>
     <div class="nav-item" data-page="groupaddresses">Gruppenadressen</div>
+    <div class="nav-item" data-page="mappings">Zuordnungen</div>
     <div class="nav-item" data-page="status">Status</div>
     <div class="nav-item" data-page="debug">Debug</div>
   </nav>
@@ -453,6 +475,37 @@ print <<'HTML';
     </div>
   </section>
 
+  <section id="page-mappings" class="page">
+    <h2>Zuordnungen</h2>
+    <div class="card">
+      <div class="hint">
+        Wer hängt woran? Jede Gruppenadresse mit dem Loxone-Baustein, den sie steuert
+        (KNX &rarr; Loxone) bzw. dessen Zustand sie auf den Bus schreibt (Loxone &rarr; KNX),
+        aufgelöst über die Strukturdatei des Miniservers, mit Prüfung und den letzten Werten.
+        Nach Änderungen in Loxone Config „Struktur neu laden“.
+      </div>
+      <div class="map-toolbar">
+        <input type="text" id="map-search" data-role="none" placeholder="Suche: Adresse, Bezeichnung, Raum, Baustein, UUID …" oninput="renderMappings()">
+        <select id="map-filter" data-role="none" onchange="renderMappings()">
+          <option value="all">Alle</option>
+          <option value="problems">Nur Probleme</option>
+          <option value="in">Nur KNX &rarr; Loxone</option>
+          <option value="out">Nur Loxone &rarr; KNX</option>
+        </select>
+        <button class="btn btn-secondary btn-sm" onclick="loadMappings(true)">Struktur neu laden</button>
+        <button class="btn btn-secondary btn-sm" onclick="exportMappingsCsv()">CSV exportieren</button>
+        <button class="btn btn-secondary btn-sm" onclick="window.print()">Drucken</button>
+      </div>
+      <div id="map-summary" class="hint" style="margin-bottom:10px">laedt ...</div>
+      <div style="overflow-x:auto">
+        <table class="ga-table map-table">
+          <thead><tr><th>Adresse</th><th>Bezeichnung</th><th>KNX &rarr; Loxone</th><th>Loxone &rarr; KNX</th></tr></thead>
+          <tbody id="map-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <section id="page-status" class="page">
     <h2>Status</h2>
     <div class="card">
@@ -535,7 +588,7 @@ let GA_ROWS = [];
 // Neuinstallation tatsaechlich der neue Stand geladen wurde - haeufigste
 // Fehlerquelle beim Debuggen "aus der Ferne" ist sonst der Browser-Cache
 // oder ein vergessener Reinstall.
-const UI_BUILD = '2026-11-25-3';
+const UI_BUILD = '2026-12-31-1';
 console.log('[KNXtoLOX] index.cgi UI_BUILD=' + UI_BUILD);
 
 // Client-seitiger Mitschnitt jeder api()/uploadForm()-Anfrage - sichtbar auf
@@ -559,7 +612,7 @@ function clientLog(line) {
 // sichtbare Fehlermeldung, obwohl "eigentlich etwas passiert" waere.
 async function api(action, opts) {
   opts = opts || {};
-  const url = API + '?action=' + encodeURIComponent(action);
+  const url = API + '?action=' + encodeURIComponent(action) + (opts.query ? '&' + new URLSearchParams(opts.query).toString() : '');
   const init = { method: opts.method || 'GET', headers: {'X-KNXtoLOX': '1'} };
   if (opts.body) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   clientLog('-> ' + (init.method) + ' action=' + action + (opts.body ? ' body=' + JSON.stringify(opts.body).slice(0, 200) : ''));
@@ -596,6 +649,7 @@ document.querySelectorAll('.nav-item').forEach(item => {
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     item.classList.add('active');
     document.getElementById('page-' + item.dataset.page).classList.add('active');
+    if (item.dataset.page === 'mappings') loadMappings(false);
   });
 });
 
@@ -828,6 +882,7 @@ async function saveGaRows() {
   toast(r.ok ? 'Gespeichert - Bridge wird neu gestartet ...' : (r.error || 'Fehler'), !!r.ok);
   GA_ROWS = rows;
   renderGaTable();
+  if (MAP_DATA) loadMappings(false);
 }
 
 // ── UUID-Picker: Loxone-Objekt fuer lox_input_uuid/lox_output_uuid waehlen ──
@@ -1077,6 +1132,144 @@ async function pollStatus() {
   if (el && l.log !== undefined) el.textContent = l.log;
   const a = await api('knx_activity');
   if (!a.error) renderActivity(a.activity);
+  if (document.getElementById('page-mappings').classList.contains('active') && MAP_DATA) {
+    const lv = await api('live_values');
+    if (!lv.error) { MAP_LIVE = lv.live || {}; renderMappings(); }
+  }
+}
+
+// ── Seite "Zuordnungen" ──────────────────────────────────────────────────────
+// Struktur (gross) nur beim Oeffnen bzw. "Struktur neu laden" aufloesen
+// (action=mappings), Live-Werte (klein) im Status-Takt (action=live_values).
+let MAP_DATA = null;
+let MAP_LIVE = null;
+
+// Status -> [Klasse, Kurztext, Erklaerung]
+const MAP_STATUS = {
+  in: {
+    ok:         ['ok',   'ok', 'Steuerung im Miniserver gefunden.'],
+    unknown:    ['warn', 'nicht in Struktur', 'Kein visualisiertes Objekt mit dieser UUID. Bei einem virtuellen Eingang ohne Visualisierung ist das normal - prüfen, ob unter „an Loxone“ Werte ankommen und in Loxone wirken. Sonst: Baustein gelöscht oder neu angelegt, neu zuordnen.'],
+    state_uuid: ['warn', 'Zustand statt Steuerung', 'Als Ziel ist die UUID eines Zustands eingetragen, nicht die der Steuerung - Befehle wirken so in der Regel nicht. Im UUID-Picker beim Eingang die Steuerung wählen.'],
+    nostruct:   ['off',  'Struktur fehlt', 'Strukturdatei des Miniservers nicht verfügbar - Prüfung nicht möglich.'],
+  },
+  out: {
+    ok:           ['ok',  'ok', 'Zustand im Miniserver gefunden.'],
+    missing:      ['err', 'fehlt im Miniserver', 'Diese UUID gibt es im Miniserver nicht (mehr) - Baustein gelöscht oder neu angelegt. Es kommen keine Änderungen mehr. Neu zuordnen.'],
+    control_uuid: ['err', 'Steuerung statt Zustand', 'Eingetragen ist die UUID der Steuerung, nicht eines Zustands - die meldet der Miniserver nie. Im UUID-Picker beim Ausgang den Zustand (z.B. active) wählen.'],
+    nostruct:     ['off', 'Struktur fehlt', 'Strukturdatei des Miniservers nicht verfügbar - Prüfung nicht möglich.'],
+  },
+};
+
+async function loadMappings(refresh) {
+  const sum = document.getElementById('map-summary');
+  sum.textContent = refresh ? 'Strukturdatei wird neu geladen ...' : 'laedt ...';
+  const r = await api('mappings', refresh ? { query: { refresh: '1' } } : {});
+  if (r.error) { sum.textContent = r.error; return; }
+  MAP_DATA = r;
+  MAP_LIVE = null;
+  renderMappings();
+  if (refresh) toast(r.structure ? 'Struktur neu geladen' : 'Strukturdatei nicht erreichbar', !!r.structure);
+}
+
+function mapLive(kind, key, fallback) {
+  if (MAP_LIVE && MAP_LIVE[kind] && MAP_LIVE[kind][key]) return MAP_LIVE[kind][key];
+  return fallback || null;
+}
+
+function mapRowProblem(r) {
+  const bad = (side, st) => st && MAP_STATUS[side][st] && MAP_STATUS[side][st][0] !== 'ok';
+  return bad('in', r.input && r.input.status) || bad('out', r.output && r.output.status);
+}
+
+function mapRoom(r) {
+  return (r.output && r.output.room) || (r.input && r.input.room) || '';
+}
+
+function mapSideHtml(side, o, liveKind, liveLabel) {
+  if (!o) return '<span class="map-sub">–</span>';
+  const st = MAP_STATUS[side][o.status] || ['off', o.status, ''];
+  const name = o.name ? escHtml(o.name) + (o.key ? ' <span class="map-sub">(' + escHtml(o.key) + ')</span>' : '') : '<span class="map-sub">unbekannt</span>';
+  const where = [o.room, o.cat, o.type].filter(Boolean).map(escHtml).join(' · ');
+  const saved = o.saved_name || '';
+  const current = o.name ? (o.key ? o.name + ' (' + o.key + ')' : o.name) : '';
+  const renamed = o.status === 'ok' && saved && current && saved !== current
+    ? '<div class="map-sub">beim Zuordnen hieß er: ' + escHtml(saved) + '</div>' : '';
+  const lv = mapLive(liveKind, o.uuid, o.last);
+  return '<span class="pill ' + st[0] + '" title="' + escHtml(st[2]) + '">' + escHtml(st[1]) + '</span>' + name +
+    (where ? '<div class="map-sub">' + where + '</div>' : '') + renamed +
+    '<div class="map-sub mono" title="UUID">' + escHtml(o.uuid) + '</div>' +
+    '<div class="map-live">' + liveLabel + ': ' + (lv ? '<b>' + escHtml(lv.v) + '</b> · ' + escHtml(lv.ts) : 'noch nichts seit dem Start der Bridge') + '</div>';
+}
+
+function renderMappings() {
+  const tbody = document.getElementById('map-tbody');
+  const sum = document.getElementById('map-summary');
+  if (!MAP_DATA) return;
+  const rows = MAP_DATA.rows || [];
+  const q = (document.getElementById('map-search').value || '').toLowerCase().trim();
+  const filter = document.getElementById('map-filter').value;
+
+  let nOk = 0, nProb = 0;
+  rows.forEach(r => { if (mapRowProblem(r)) nProb++; else if (r.input || r.output) nOk++; });
+  const age = MAP_DATA.structure_age_s;
+  sum.innerHTML = rows.length + ' Gruppenadresse(n): ' + nOk + ' in Ordnung, ' +
+    (nProb ? '<b style="color:var(--danger)">' + nProb + ' mit Hinweis/Fehler</b>' : '0 mit Hinweis/Fehler') +
+    ' · Strukturdatei: ' + (MAP_DATA.structure
+      ? 'Stand Miniserver ' + escHtml(MAP_DATA.structure_modified || '?') + (age != null ? ', vor ' + Math.round(age / 60) + ' min geladen' : '')
+      : '<b style="color:var(--danger)">nicht erreichbar</b>');
+
+  const hay = r => [r.addr, r.label, r.dpt,
+    r.input && [r.input.name, r.input.room, r.input.cat, r.input.uuid, r.input.saved_name].join(' '),
+    r.output && [r.output.name, r.output.key, r.output.room, r.output.cat, r.output.uuid, r.output.saved_name].join(' ')
+  ].join(' ').toLowerCase();
+  const list = rows.filter(r =>
+    (!q || hay(r).includes(q)) &&
+    (filter === 'all' || (filter === 'problems' && mapRowProblem(r)) || (filter === 'in' && r.input) || (filter === 'out' && r.output))
+  ).sort((a, b) => (mapRoom(a) || '~').localeCompare(mapRoom(b) || '~', 'de') || a.addr.localeCompare(b.addr, 'de', { numeric: true }));
+
+  let lastRoom = null, html = '';
+  for (const r of list) {
+    const room = mapRoom(r) || 'ohne Raum / nicht zugeordnet';
+    if (room !== lastRoom) { html += '<tr class="map-room"><td colspan="4">' + escHtml(room) + '</td></tr>'; lastRoom = room; }
+    const kin = mapLive('knx', r.addr, r.knx_last);
+    const kout = mapLive('knxout', r.addr, r.knxout_last);
+    const chips = [
+      r.read_interval ? 'Lesen alle ' + r.read_interval + ' s' : '',
+      r.cyclic ? 'Zyklisch alle ' + r.cyclic + ' s' : '',
+      isTrue(r.send_on_connect) ? 'Bei Connect' : '',
+    ].filter(Boolean).map(c => '<span class="chip">' + escHtml(c) + '</span>').join('');
+    html += '<tr>' +
+      '<td class="mono">' + escHtml(r.addr) + '<div class="map-sub">DPT ' + escHtml(r.dpt || '?') + '</div></td>' +
+      '<td>' + escHtml(r.label) + (chips ? '<div>' + chips + '</div>' : '') +
+        (kin ? '<div class="map-live">vom Bus: <b>' + escHtml(kin.v) + '</b> · ' + escHtml(kin.ts) + '</div>' : '') +
+        (kout ? '<div class="map-live">auf den Bus: <b>' + escHtml(kout.v) + '</b> · ' + escHtml(kout.ts) + '</div>' : '') + '</td>' +
+      '<td>' + mapSideHtml('in', r.input, 'cmd', 'an Loxone') + '</td>' +
+      '<td>' + mapSideHtml('out', r.output, 'lox', 'Loxone meldete') + '</td>' +
+      '</tr>';
+  }
+  tbody.innerHTML = html || '<tr><td colspan="4" class="hint">keine Treffer</td></tr>';
+}
+
+function exportMappingsCsv() {
+  if (!MAP_DATA) return;
+  const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const side = (o, s) => o ? [o.room, o.name, o.key || '', (MAP_STATUS[s][o.status] || [, o.status])[1], o.uuid] : ['', '', '', '', ''];
+  const lines = [['Adresse', 'DPT', 'Bezeichnung',
+    'KNX->Loxone Raum', 'KNX->Loxone Baustein', '', 'KNX->Loxone Pruefung', 'KNX->Loxone UUID',
+    'Loxone->KNX Raum', 'Loxone->KNX Baustein', 'Loxone->KNX Zustand', 'Loxone->KNX Pruefung', 'Loxone->KNX UUID',
+    'Lesen (s)', 'Zyklisch (s)', 'Bei Connect']];
+  const rows = (MAP_DATA.rows || []).slice().sort((a, b) => (mapRoom(a) || '~').localeCompare(mapRoom(b) || '~', 'de') || a.addr.localeCompare(b.addr, 'de', { numeric: true }));
+  for (const r of rows) {
+    lines.push([r.addr, r.dpt, r.label, ...side(r.input, 'in'), ...side(r.output, 'out'),
+      r.read_interval, r.cyclic, isTrue(r.send_on_connect) ? 'ja' : '']);
+  }
+  const csv = '\ufeff' + lines.map(l => l.map(cell).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'knxtolox-zuordnungen_' + new Date().toISOString().slice(0, 10) + '.csv';
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 async function step(name, fn) {

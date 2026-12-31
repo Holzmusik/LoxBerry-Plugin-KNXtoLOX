@@ -62,6 +62,7 @@ my $CAFILE         = "$lbpconfigdir/mqtt-ca.pem";
 my $MQTTTLS_JS     = "$lbpbindir/mqtttls.js";
 my $NODE_BIN       = -x '/usr/bin/node' ? '/usr/bin/node' : (-x '/usr/local/bin/node' ? '/usr/local/bin/node' : 'node');
 my $loxcache       = "$lbpdatadir/lox_structure.json";
+my $livefile       = "/dev/shm/knxmqtt-live.json";     # letzte Werte je Zuordnung, von bin/bridge.js (recordLive)
 my $activityfile   = "/dev/shm/knxmqtt-activity.json"; # von bin/bridge.js geschrieben (RAM/tmpfs, siehe dessen recordActivity())
 my $enginelogfile  = "$lbplogdir/knxmqtt.log"; # knx-mqtt (Go-Binary), siehe templates/.../knxmqtt.service
 my $bridgelogfile  = "$lbplogdir/bridge.log";  # Node-Bruecke, siehe postroot.sh's knxlox-bridge.service
@@ -159,7 +160,8 @@ sub mqtt_broker_conn {
 # den UUID-Picker). Ausgelagert, damit beide Aktionen exakt dieselbe
 # Cache-/Fetch-Logik verwenden statt sie zu duplizieren.
 sub fetch_lox_structure_text {
-    if (-f $loxcache && (time() - (stat($loxcache))[9]) < 3600) {
+    my ($force) = @_; # true: Cache ignorieren (Seite "Zuordnungen", "Struktur neu laden")
+    if (!$force && -f $loxcache && (time() - (stat($loxcache))[9]) < 3600) {
         local $/;
         open(my $fh, '<', $loxcache) or return undef;
         my $text = <$fh>;
@@ -646,6 +648,129 @@ elsif ($action eq 'lox_controls') {
     @ctrl_out  = sort { $by_room_name->($a, $b) } @ctrl_out;
     @state_out = sort { $by_room_name->($a, $b) } @state_out;
     out({ controls => \@ctrl_out, states => \@state_out });
+}
+elsif ($action eq 'live_values') {
+    # Nur die letzten Werte je Zuordnung (klein, alle paar Sekunden abgefragt)
+    # - die Strukturdatei wird dafuer NICHT erneut eingelesen, siehe mappings.
+    my $live = {};
+    if (-f $livefile && open(my $lfh, '<', $livefile)) {
+        local $/;
+        $live = eval { JSON::PP->new->utf8->decode(<$lfh>) } || {};
+        close $lfh;
+    }
+    out({ live => $live });
+}
+elsif ($action eq 'mappings') {
+    # Seite "Zuordnungen": jede Zeile der Gruppenadressen-Tabelle mit den
+    # aufgeloesten Loxone-Namen (Raum, Kategorie, Baustein, Zustand), einer
+    # Pruefung und den letzten Live-Werten aus der Bridge.
+    #
+    # Pruefregeln:
+    #  - Ausgang (lox_output_uuid, Loxone -> KNX): MUSS eine Zustands-UUID
+    #    aus der Strukturdatei sein - nur die meldet der Miniserver per
+    #    WebSocket. Fehlt sie: "missing" (Baustein geloescht/neu angelegt).
+    #    Ist es eine Steuerungs-UUID: "control_uuid" (meldet nie etwas).
+    #  - Eingang (lox_input_uuid, KNX -> Loxone): Steuerung gefunden = ok.
+    #    Nicht gefunden ist KEIN sicherer Fehler: virtuelle Eingaenge ohne
+    #    Visualisierung stehen nicht in der Strukturdatei, sind per
+    #    jdev/sps/io aber trotzdem erreichbar -> "unknown" (Hinweis).
+    my $force = ($cgi->url_param('refresh') // '') eq '1';
+    my $text = fetch_lox_structure_text($force);
+    my $struct = $text ? eval { JSON::PP->new->utf8->decode($text) } : undef;
+
+    my (%ctrl, %state);
+    if ($struct) {
+        my $rooms = $struct->{rooms} || {};
+        my $cats  = $struct->{cats}  || {};
+        my $reg = sub {
+            my ($uuid, $name, $c, $parent) = @_;
+            my $room = $c->{room} // ($parent && $parent->{room});
+            my $cat  = $c->{cat}  // ($parent && $parent->{cat});
+            my $info = {
+                name => $name,
+                room => ($room && $rooms->{$room}) ? $rooms->{$room}{name} : '',
+                cat  => ($cat && $cats->{$cat})    ? $cats->{$cat}{name}   : '',
+                type => $c->{type} // '',
+            };
+            $ctrl{lc $uuid} = $info;
+            for my $k (keys %{ $c->{states} || {} }) {
+                my $su = $c->{states}{$k};
+                next if ref $su; # manche Bausteine haben Listen statt einzelner UUIDs
+                $state{lc $su} = { %$info, key => $k };
+            }
+        };
+        my $controls = $struct->{controls} || {};
+        for my $uuid (keys %$controls) {
+            my $c = $controls->{$uuid};
+            next unless $c && $c->{name};
+            $reg->($uuid, $c->{name}, $c, undef);
+            for my $su (keys %{ $c->{subControls} || {} }) {
+                my $sc = $c->{subControls}{$su};
+                next unless $sc && $sc->{name};
+                $reg->($su, "$c->{name} - $sc->{name}", $sc, $c);
+            }
+        }
+    }
+
+    my $live = {};
+    if (-f $livefile && open(my $lfh, '<', $livefile)) {
+        local $/;
+        $live = eval { JSON::PP->new->utf8->decode(<$lfh>) } || {};
+        close $lfh;
+    }
+
+    my @rows;
+    for my $r (@{ load_ga_rows() }) {
+        next unless $r && $r->{addr};
+        my $in_uuid  = lc($r->{lox_input_uuid}  // '');
+        my $out_uuid = lc($r->{lox_output_uuid} // '');
+        my %row = (
+            addr => $r->{addr}, dpt => $r->{dpt} // '', label => $r->{label} // '',
+            read_interval => $r->{read_interval} // '', cyclic => $r->{cyclic} // '',
+            send_on_connect => $r->{send_on_connect} // '',
+            knx_last    => $live->{knx}{ $r->{addr} },
+            knxout_last => $live->{knxout}{ $r->{addr} },
+        );
+        if ($in_uuid) {
+            my $i = $ctrl{$in_uuid};
+            my $st = !$struct ? 'nostruct'
+                   : $i ? 'ok'
+                   : $state{$in_uuid} ? 'state_uuid'
+                   : 'unknown';
+            $i ||= $state{$in_uuid};
+            $row{input} = {
+                uuid => $in_uuid, status => $st,
+                name => $i ? $i->{name} : ($r->{lox_input_name} // ''),
+                room => $i ? $i->{room} : '', cat => $i ? $i->{cat} : '', type => $i ? $i->{type} : '',
+                saved_name => $r->{lox_input_name} // '',
+                last => $live->{cmd}{$in_uuid},
+            };
+        }
+        if ($out_uuid) {
+            my $o = $state{$out_uuid};
+            my $st = !$struct ? 'nostruct'
+                   : $o ? 'ok'
+                   : $ctrl{$out_uuid} ? 'control_uuid'
+                   : 'missing';
+            $o ||= $ctrl{$out_uuid};
+            $row{output} = {
+                uuid => $out_uuid, status => $st,
+                name => $o ? $o->{name} : ($r->{lox_output_name} // ''),
+                key  => ($o && $o->{key}) ? $o->{key} : '',
+                room => $o ? $o->{room} : '', cat => $o ? $o->{cat} : '', type => $o ? $o->{type} : '',
+                saved_name => $r->{lox_output_name} // '',
+                last => $live->{lox}{$out_uuid},
+            };
+        }
+        push @rows, \%row;
+    }
+    my $age = (-f $loxcache) ? time() - (stat($loxcache))[9] : undef;
+    out({
+        rows => \@rows,
+        structure => $struct ? JSON::PP::true : JSON::PP::false,
+        structure_age_s => $age,
+        structure_modified => $struct ? ($struct->{lastModified} // '') : '',
+    });
 }
 elsif ($action eq 'lox_test') {
     my $bridgejson = {};

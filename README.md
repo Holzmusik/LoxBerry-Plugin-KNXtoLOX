@@ -38,7 +38,8 @@ Eine einzige Single-Page-App (`webfrontend/htmlauth/index.cgi` + `api.cgi`,
 JSON-Action-Dispatch), Design 1:1 an MiraiPanels `.mp-app`-System angelehnt
 (`.kx-app`-Klasse). Seiten: Uebersicht (Dienst-Status, Export/Import),
 Bus-Verbindung (Gira/knxd-Umschalter, KNX-Zeitgeber), MQTT, Gruppenadressen
-(Tabelle, ETS-/CSV-Import/Export, UUID-Picker), Status (Live-Aktivitaet der
+(Tabelle, ETS-/CSV-Import/Export, UUID-Picker), Zuordnungen (wer haengt woran,
+Pruefung auf tote UUIDs), Status (Live-Aktivitaet der
 letzten 50 Ereignisse, Rohlogs beider Dienste), Debug (Web-UI-eigenes Log).
 
 ### Gruppenadressen-Tabelle
@@ -64,6 +65,28 @@ Optionale Felder pro Zeile (Spalte "Optionen" in der Web-UI):
   erneut senden (Ersatz fuer Loxones Cyclic).
 - `send_on_connect`: Loxone-Wert auch direkt nach jeder (Re-)Verbindung
   senden (siehe unten).
+
+### Seite "Zuordnungen"
+
+In Loxone Config ist bei dieser Bridge nichts von der KNX-Anbindung zu sehen -
+die Zuordnung steht nur in der Tabelle. Die Seite "Zuordnungen" macht sie
+nachvollziehbar: jede Gruppenadresse mit Raum, Kategorie und Bausteinname
+beider Richtungen (aufgeloest ueber `LoxAPP3.json`, api.cgi `action=mappings`),
+nach Raum gruppiert, durchsuchbar (Adresse, Bezeichnung, Raum, Baustein,
+UUID), als CSV exportierbar und druckbar, mit den letzten Werten je Richtung
+(`/dev/shm/knxmqtt-live.json`, von der Bridge geschrieben, `action=live_values`).
+
+Pruefung je Zeile:
+
+- Loxone -> KNX: Zustands-UUID gefunden = ok; UUID fehlt im Miniserver
+  (Baustein geloescht/neu angelegt) = Fehler; Steuerungs- statt Zustands-UUID
+  = Fehler (meldet nie Aenderungen).
+- KNX -> Loxone: Steuerung gefunden = ok; nicht in der Strukturdatei = nur
+  Hinweis, weil virtuelle Eingaenge ohne Visualisierung dort nicht stehen,
+  aber trotzdem erreichbar sind; Zustands- statt Steuerungs-UUID = Hinweis.
+
+Die Strukturdatei wird wie beim UUID-Picker bis zu 1 h zwischengespeichert;
+"Struktur neu laden" holt sie frisch vom Miniserver.
 
 ### Verhalten Loxone <-> KNX (`bin/bridge.js`, `bin/bridgeLogic.js`)
 
