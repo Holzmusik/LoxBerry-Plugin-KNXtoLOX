@@ -7,8 +7,9 @@ const mqtt = require('mqtt');
 const dptCodec = require('./dptCodec');
 const {
   toBool, toInterval, LoxChangeFilter, EchoGuard, ReadQueue, assessHealth, isGroupAddress, valueTopicAddr,
-  IncidentTracker,
+  IncidentTracker, KnxSupervisor, parseSystemdTime,
 } = require('./bridgeLogic');
+const knxgw = require('./knxgw');
 const { execFile } = require('child_process');
 const loxberrylog = require('./loxberrylog');
 const mqtttls = require('./mqtttls');
@@ -56,6 +57,8 @@ const PATHS = {
   // Plugin-Update (dabei legt LoxBerry den Log-Ordner neu an), aber keinen
   // Reboot.
   incidents: '/dev/shm/knxmqtt-incidents.json',
+  // KNX-Waechter: Gateway-/Tunnelstatus und letzte Eingriffe (Status-Seite)
+  supervisor: '/dev/shm/knxmqtt-supervisor.json',
   // Letzte Werte je Zuordnung fuer die Seite "Zuordnungen" (api.cgi
   // action=mappings): was kam zuletzt vom Bus, was ging an Loxone, welcher
   // Loxone-Zustand kam, was ging auf den Bus - jeweils mit Zeit.
@@ -644,14 +647,107 @@ async function main() {
   const hbInterval = toInterval(cfg.heartbeat_interval === undefined ? 30 : cfg.heartbeat_interval, 5) || 30;
   const knxTimeoutSec = cfg.knx_timeout === undefined ? 300 : Math.max(0, Number(cfg.knx_timeout) || 0);
   let hbCounter = 0;
-  let knxServiceState; // undefined = noch nicht abgefragt / nicht abfragbar
+  let knxServiceState; // ActiveState; undefined = noch nicht abgefragt / nicht abfragbar
+  let knxServiceSub = '';
+  let knxServiceSince = null; // seit wann aktiv (ms)
   function pollKnxService() {
-    execFile('systemctl', ['is-active', 'knxmqtt.service'], { timeout: 5000 }, (err, stdout) => {
-      const out = String(stdout || '').trim();
-      // Ohne systemd (lokale Entwicklung) nicht werten
-      knxServiceState = out || (err && err.code === 'ENOENT' ? undefined : 'unbekannt');
-    });
+    execFile('systemctl', ['show', 'knxmqtt.service', '-p', 'ActiveState', '-p', 'SubState', '-p', 'ActiveEnterTimestamp'],
+      { timeout: 5000 }, (err, stdout) => {
+        if (err && err.code === 'ENOENT') { knxServiceState = undefined; return; } // ohne systemd (Entwicklung)
+        const kv = {};
+        for (const line of String(stdout || '').split('\n')) {
+          const i = line.indexOf('=');
+          if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1).trim();
+        }
+        knxServiceState = kv.ActiveState || 'unbekannt';
+        knxServiceSub = kv.SubState || '';
+        knxServiceSince = knxServiceState === 'active' ? parseSystemdTime(kv.ActiveEnterTimestamp) : null;
+      });
   }
+
+  // ── KNX-Waechter: knx-mqtt ueberwachen und nur bei Bedarf (neu) starten ───
+  // Vor jedem Start wird das Gateway direkt gefragt: antwortet es, und ist
+  // ein Tunnel frei? Sonst wird gewartet (30 s, 1 min, 2 min, dann 5 min)
+  // statt blind neu zu starten. systemd startet knx-mqtt nur noch als
+  // Sicherheitsnetz (falls die Bridge selbst ausfaellt), mit 1-10 min Abstand.
+  const gwEndpoint = (() => {
+    const m = /^\s*([^:\s]+):(\d+)\s*$/.exec(String((knxCfg.knx && knxCfg.knx.endpoint) || ''));
+    return m ? { host: m[1], port: Number(m[2]) } : null;
+  })();
+  const checkGateway = gwEndpoint && cfg.bus_mode !== 'knxd'; // bei knxd laeuft das "Gateway" lokal
+  const supervisor = new KnxSupervisor();
+  const supState = { endpoint: gwEndpoint ? `${gwEndpoint.host}:${gwEndpoint.port}` : null, gateway_checks: !!checkGateway, actions: [], next_attempt: null, tunnels: null };
+  let supervising = false;
+  function saveSupervisor() {
+    try { fs.writeFileSync(PATHS.supervisor, JSON.stringify(supState)); }
+    catch (e) { console.warn('[knx-waechter] Konnte Status nicht speichern:', e.message); }
+  }
+  function supAction(text, kind) {
+    supState.actions.unshift({ ts: localTimestamp(), text, kind });
+    if (supState.actions.length > 20) supState.actions.length = 20;
+    (kind === 'warn' ? console.warn : console.log)(`[knx-waechter] ${text}`);
+  }
+  async function superviseKnx(now) {
+    if (supervising) return;
+    const reason = supervisor.need({ serviceState: knxServiceState, serviceSince: knxServiceSince, lastKnxRx, now, knxTimeoutSec });
+    if (!reason) {
+      if (supervisor.attempt) supAction('knx-mqtt laeuft wieder, KNX-Telegramme kommen an', 'ok');
+      supervisor.reset();
+      supState.next_attempt = null;
+      saveSupervisor();
+      return;
+    }
+    if (!supervisor.due(now)) return;
+    supervising = true;
+    try {
+      let blocker = null;
+      if (checkGateway) {
+        const g = await knxgw.gatewayStatus(gwEndpoint.host, gwEndpoint.port, { full: false });
+        supState.gateway = { ts: localTimestamp(), reachable: g.reachable, name: g.name || null, ia: g.ia || null, tunnel_free: !!g.tunnelFree };
+        if (!g.reachable) blocker = `Gateway ${supState.endpoint} antwortet nicht`;
+        else if (!g.tunnelFree) blocker = `Gateway lehnt Tunnel ab: ${g.tunnelRefusal || 'kein freier Tunnel'}`;
+      }
+      if (blocker) {
+        const d = supervisor.schedule(now);
+        supAction(`${reason} - knx-mqtt wird nicht gestartet: ${blocker}. Naechster Versuch in ${d} s`, 'warn');
+      } else {
+        const action = knxServiceState === 'active' ? 'restart' : 'start';
+        await new Promise((resolve) => execFile('sudo', ['-n', 'systemctl', action, 'knxmqtt.service'], { timeout: 20000 }, (err) => {
+          if (err) supAction(`systemctl ${action} knxmqtt fehlgeschlagen: ${err.message}`, 'warn');
+          resolve();
+        }));
+        const d = supervisor.schedule(now);
+        supAction(`${reason} - knx-mqtt ${action === 'start' ? 'gestartet' : 'neu gestartet'}` +
+          `${checkGateway ? ' (Gateway erreichbar, Tunnel frei)' : ''}. Naechste Pruefung fruehestens in ${d} s`, 'warn');
+      }
+      supState.next_attempt = localTimestampOf(new Date(supervisor.nextAt));
+    } catch (e) {
+      console.warn('[knx-waechter] Fehler:', e.message);
+    } finally {
+      supervising = false;
+      saveSupervisor();
+    }
+  }
+
+  // Tunnelbelegung fuer die Status-Seite: beim Start und alle 15 min (oeffnet
+  // die freien Tunnel nur fuer einen Augenblick und trennt sie sofort).
+  async function refreshTunnels() {
+    if (!checkGateway) return;
+    try {
+      const g = await knxgw.gatewayStatus(gwEndpoint.host, gwEndpoint.port, { full: true });
+      supState.tunnels = {
+        ts: localTimestamp(), reachable: g.reachable, name: g.name || null, ia: g.ia || null,
+        configured: g.configured || null, free: g.free || [], used: g.used || null,
+        factory_default: !!g.factoryDefault, error: g.error || null,
+      };
+      if (g.factoryDefault) console.warn('[knx-waechter] Alle Tunnel des Gateways haben dieselbe Adresse - nur EIN Tunnel nutzbar (Schnittstelle mit der ETS in Betrieb nehmen)');
+      saveSupervisor();
+    } catch (e) {
+      console.warn('[knx-waechter] Tunnelstatus nicht lesbar:', e.message);
+    }
+  }
+  setTimeout(refreshTunnels, 15000);
+  setInterval(refreshTunnels, 15 * 60 * 1000);
   const incidents = new IncidentTracker(20);
   try {
     incidents.load(JSON.parse(fs.readFileSync(PATHS.incidents, 'utf8')), Date.now());
@@ -700,6 +796,7 @@ async function main() {
       console.log(`[heartbeat] wieder ok nach ${Math.round((i.end - i.start) / 1000)} s (Stoerung seit ${hhmmss(i.start)}: ${i.reasons.join(', ')})`);
     }
     if (ev) saveIncidents();
+    superviseKnx(Date.now());
     // Erst bewerten, dann die naechste Pruef-Leseanfrage stellen: jeder Tick
     // beurteilt die Antwort auf die Anfrage des vorherigen Ticks.
     if (probeAddr) readQueue.enqueue(probeAddr);
@@ -712,6 +809,7 @@ async function main() {
         lox: loxAuthorized,
         lox_states: loxStates,
         knx_service: knxServiceState || null,
+        knx_service_sub: knxServiceSub || null,
         last_knx_rx: lastKnxRx ? localTimestampOf(new Date(lastKnxRx)) : null,
         last_knx_addr: lastKnxAddr || null,
         knx_timeout: knxTimeoutSec,

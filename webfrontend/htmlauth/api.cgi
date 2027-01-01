@@ -898,6 +898,14 @@ elsif ($action eq 'bridge_status') {
         my $h = eval { JSON::PP->new->utf8->decode($txt) };
         $s->{health} = $h if $h;
     }
+    # KNX-Waechter (Gateway, Tunnelbelegung, letzte Eingriffe), von bin/bridge.js
+    if (open(my $sfh, '<', '/dev/shm/knxmqtt-supervisor.json')) {
+        local $/;
+        my $txt = <$sfh>;
+        close $sfh;
+        my $sv = eval { JSON::PP->new->utf8->decode($txt) };
+        $s->{supervisor} = $sv if $sv;
+    }
     out($s);
 }
 elsif ($action eq 'bridge_restart') {
@@ -925,6 +933,22 @@ elsif ($action eq 'knx_test') {
     my ($host, $port) = compute_knx_endpoint($settings);
     my $ok = knxnetip_search($host, $port);
     out({ ok => $ok ? JSON::PP::true : JSON::PP::false, endpoint => "$host:$port" });
+}
+elsif ($action eq 'knx_tunnels') {
+    # Tunnelbelegung des KNXnet/IP-Gateways jetzt pruefen (Button auf der
+    # Status-Seite): bin/knxgw.js liest die Tunneladressen ueber die
+    # Geraeteverwaltung und oeffnet die freien Tunnel nur fuer einen
+    # Augenblick. Der Tunnel von knx-mqtt bleibt unberuehrt.
+    my $settings = load_settings();
+    err('Nur fuer KNX/IP-Schnittstellen (nicht fuer knxd)') if ($settings->{bus_mode} // 'gira') eq 'knxd';
+    my ($host, $port) = compute_knx_endpoint($settings);
+    my ($node) = grep { -x $_ } ('/usr/local/bin/node', '/usr/bin/node');
+    err('Node.js nicht gefunden') unless $node;
+    my ($rc, $outp) = run_capture('timeout', '20', $node, "$lbpbindir/knxgw.js", 'status', $host, $port);
+    my ($json) = ($outp // '') =~ /(\{.*\})/s;
+    my $res = $json ? eval { JSON::PP->new->utf8->decode($json) } : undef;
+    err('Gateway-Abfrage fehlgeschlagen') unless $res;
+    out({ ok => JSON::PP::true, status => $res });
 }
 elsif ($action eq 'knxd_devices') {
     my @devs = glob('/dev/ttyAMA* /dev/ttyUSB* /dev/ttyACM*');

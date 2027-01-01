@@ -228,7 +228,55 @@ class IncidentTracker {
   }
 }
 
+// ── KNX-Waechter ────────────────────────────────────────────────────────────
+// Entscheidet, ob knx-mqtt (neu) gestartet werden muss, und wartet zwischen
+// zwei Versuchen zunehmend laenger (30 s, 1 min, 2 min, dann alle 5 min).
+// Die eigentliche Pruefung (Gateway erreichbar? Tunnel frei?) und der
+// systemctl-Aufruf passieren in bridge.js. Frueher startete systemd knx-mqtt
+// nach jedem Fehler stur alle 5 s neu - gegen ein Gateway ohne freien Tunnel
+// sinnlos und mit dem Risiko, weitere Tunnel zu blockieren.
+class KnxSupervisor {
+  constructor(steps = [30, 60, 120, 300]) {
+    this.steps = steps;
+    this.attempt = 0;
+    this.nextAt = 0;
+  }
+
+  // Grund, warum eingegriffen werden muss, oder null.
+  //   serviceState: ActiveState von knxmqtt.service (undefined = unbekannt)
+  //   serviceSince: seit wann er aktiv ist (ms)
+  need({ serviceState, serviceSince, lastKnxRx, now, knxTimeoutSec }) {
+    if (serviceState === undefined || serviceState === null) return null;
+    if (serviceState !== 'active') return `knx-mqtt ${serviceState}`;
+    if (knxTimeoutSec > 0 && serviceSince) {
+      const ref = Math.max(lastKnxRx || 0, serviceSince);
+      const silent = now - ref;
+      if (silent > knxTimeoutSec * 1000) return `knx-mqtt laeuft, aber seit ${Math.round(silent / 1000)} s kein KNX-Telegramm`;
+    }
+    return null;
+  }
+
+  due(now) { return now >= this.nextAt; }
+
+  // Naechsten Versuch einplanen, liefert die Wartezeit in s.
+  schedule(now) {
+    const d = this.steps[Math.min(this.attempt, this.steps.length - 1)];
+    this.attempt++;
+    this.nextAt = now + d * 1000;
+    return d;
+  }
+
+  reset() { this.attempt = 0; this.nextAt = 0; }
+}
+
+// "Fri 2027-01-01 21:55:24 CET" (systemctl show ...Timestamp) -> ms, Ortszeit
+function parseSystemdTime(s) {
+  const m = /(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(s || '');
+  if (!m) return null;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+}
+
 module.exports = {
   toBool, toInterval, sameValue, LoxChangeFilter, EchoGuard, ReadQueue, assessHealth,
-  isGroupAddress, valueTopicAddr, IncidentTracker,
+  isGroupAddress, valueTopicAddr, IncidentTracker, KnxSupervisor, parseSystemdTime,
 };

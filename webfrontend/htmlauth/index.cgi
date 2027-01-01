@@ -252,16 +252,25 @@ print <<'HTML';
       <div class="field">
         <label>Modus</label>
         <select id="bus_mode" data-role="none">
-          <option value="gira">Gira KNX/IP-Gateway</option>
+          <option value="gira">KNX/IP-Schnittstelle oder -Router (KNXnet/IP)</option>
           <option value="knxd">Eigenes Board (knxd, z.B. NCN5121)</option>
         </select>
       </div>
     </div>
 
     <div class="card" id="card-gira">
-      <div class="card-title">Gira KNX/IP-Gateway</div>
+      <div class="card-title">KNX/IP-Schnittstelle / -Router</div>
+      <div class="hint" style="margin-bottom:14px">
+        Funktioniert mit jeder KNXnet/IP-Schnittstelle bzw. jedem KNX/IP-Router (Standard-Tunneling),
+        unabhängig vom Hersteller. <b>Die Schnittstelle muss mit der ETS in Betrieb genommen sein:</b>
+        physikalische Adresse passend zur Linie, für <b>jeden Tunnel eine eigene freie Adresse</b>
+        (z.B. 1.1.102–1.1.105) und eine <b>feste IP-Adresse</b> statt DHCP.
+        Im Auslieferungszustand haben viele Schnittstellen für alle Tunnel dieselbe Adresse
+        (oft 15.15.255) - dann ist nur ein Tunnel nutzbar, und die ETS oder ein kurzer Ausfall
+        kann das Plugin aussperren. Ob alles passt, zeigt die Status-Seite unter „KNX-Verbindung“.
+      </div>
       <div class="row">
-        <div class="field"><label>Gateway-IP</label><input type="text" id="gira_gateway" data-role="none" placeholder="192.168.1.50"></div>
+        <div class="field"><label>IP-Adresse der Schnittstelle</label><input type="text" id="gira_gateway" data-role="none" placeholder="192.168.1.50"></div>
         <div class="field"><label>Port</label><input type="number" id="gira_port" data-role="none" placeholder="3671"></div>
       </div>
       <div class="checkfield"><div class="toggle" id="gira_tunnel" onclick="toggleSwitch('gira_tunnel')"></div><label onclick="toggleSwitch('gira_tunnel')">Tunneling (statt Routing/Multicast)</label></div>
@@ -290,7 +299,7 @@ print <<'HTML';
           </div>
           <div class="field"><label>Sendeverzoegerung (ms)</label><input type="number" id="knxd_send_delay" data-role="none" placeholder="0"></div>
         </div>
-        <div class="checkfield"><div class="toggle" id="knxd_extra_ip_enabled" onclick="toggleSwitch('knxd_extra_ip_enabled')"></div><label onclick="toggleSwitch('knxd_extra_ip_enabled')">Zusaetzliches paralleles Gira-Gateway</label></div>
+        <div class="checkfield"><div class="toggle" id="knxd_extra_ip_enabled" onclick="toggleSwitch('knxd_extra_ip_enabled')"></div><label onclick="toggleSwitch('knxd_extra_ip_enabled')">Zusätzliche parallele KNX/IP-Schnittstelle</label></div>
         <div class="field"><label>Extra-IP</label><input type="text" id="knxd_extra_ip" data-role="none"></div>
         <div class="checkfield"><div class="toggle" id="knxd_ets_access_enabled" onclick="toggleSwitch('knxd_ets_access_enabled')"></div><label onclick="toggleSwitch('knxd_ets_access_enabled')">ETS-Netzwerkzugriff erlauben</label></div>
         <div class="field"><label>ETS-Zugriffsport</label><input type="number" id="knxd_ets_port" data-role="none" placeholder="6720"></div>
@@ -515,6 +524,23 @@ print <<'HTML';
       <div class="health-reasons" id="health-reasons"></div>
     </div>
     <div class="card">
+      <div class="card-title-row">
+        <div class="card-title">KNX-Verbindung</div>
+        <button class="btn btn-secondary btn-sm" onclick="checkTunnels()">Tunnel jetzt prüfen</button>
+      </div>
+      <div class="hint" id="knxgw-info">laedt ...</div>
+      <div class="health-reasons" id="knxgw-warn"></div>
+      <div style="overflow-x:auto; margin-top:10px">
+        <table class="ga-table">
+          <thead><tr><th>Tunneladresse</th><th>Belegung</th></tr></thead>
+          <tbody id="knxgw-tunnels"><tr><td colspan="2" class="hint">noch nicht geprüft</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card-title" style="margin-top:16px; font-size:13px">KNX-Wächter: letzte Eingriffe</div>
+      <div class="hint">Die Bridge startet knx-mqtt nur, wenn die Schnittstelle antwortet und ein Tunnel frei ist, sonst wartet sie (30 s, 1 min, 2 min, dann alle 5 min).</div>
+      <div id="knxgw-actions" class="map-live" style="margin-top:6px">keine</div>
+    </div>
+    <div class="card">
       <div class="card-title">Letzte Störungen</div>
       <div class="hint">Beginn, Dauer und Grund der letzten 20 Störungen. Bleibt auch über ein Plugin-Update und einen Neustart der Bridge erhalten, nicht über einen Neustart des LoxBerry.</div>
       <div style="overflow-x:auto; margin-top:10px">
@@ -598,7 +624,7 @@ let GA_ROWS = [];
 // Neuinstallation tatsaechlich der neue Stand geladen wurde - haeufigste
 // Fehlerquelle beim Debuggen "aus der Ferne" ist sonst der Browser-Cache
 // oder ein vergessener Reinstall.
-const UI_BUILD = '2027-01-01-1';
+const UI_BUILD = '2027-01-01-2';
 console.log('[KNXtoLOX] index.cgi UI_BUILD=' + UI_BUILD);
 
 // Client-seitiger Mitschnitt jeder api()/uploadForm()-Anfrage - sichtbar auf
@@ -1098,6 +1124,72 @@ function renderIncidents(list) {
   }).join('');
 }
 
+// ── KNX-Verbindung (KNX-Waechter der Bridge) ──────────────────────────────
+function renderKnxGateway(sv, fresh) {
+  const info = document.getElementById('knxgw-info');
+  const warn = document.getElementById('knxgw-warn');
+  const tb = document.getElementById('knxgw-tunnels');
+  const acts = document.getElementById('knxgw-actions');
+  if (!info) return;
+  if (!sv) { info.textContent = 'Keine Daten (Bridge läuft nicht oder ist älter als v0.3.11).'; return; }
+  if (!sv.gateway_checks) {
+    info.textContent = 'knxd-Modus: keine Prüfung einer KNX/IP-Schnittstelle.';
+    tb.innerHTML = '<tr><td colspan="2" class="hint">-</td></tr>';
+  } else {
+    // juengeren Stand zeigen: manuelle Pruefung oder periodische der Bridge
+    const t = (fresh && (!sv.tunnels || (fresh.ts || '') >= (sv.tunnels.ts || ''))) ? fresh : sv.tunnels;
+    if (!t) {
+      info.textContent = 'Schnittstelle ' + (sv.endpoint || '?') + ' - Tunnelbelegung wird kurz nach dem Start der Bridge ermittelt.';
+    } else if (!t.reachable) {
+      info.innerHTML = '<b style="color:var(--danger)">Schnittstelle ' + escHtml(sv.endpoint) + ' antwortet nicht</b> (Stand ' + escHtml(t.ts || '') + ')';
+      tb.innerHTML = '<tr><td colspan="2" class="hint">-</td></tr>';
+    } else {
+      info.textContent = (t.name || 'KNX/IP-Schnittstelle') + ' · ' + sv.endpoint + ' · physikalische Adresse ' + (t.ia || '?') + ' · Stand ' + (t.ts || '');
+      const conf = t.configured;
+      const free = (t.free || []).slice();
+      const used = t.used || [];
+      let rows;
+      if (conf && conf.length) {
+        rows = conf.map(a => {
+          const i = free.indexOf(a);
+          if (i >= 0) { free.splice(i, 1); return [a, '<span class="pill ok">frei</span>']; }
+          const onlyOne = used.length === 1;
+          return [a, '<span class="pill warn">belegt</span>' + (onlyOne ? '<span class="map-sub">vermutlich knx-mqtt</span>' : '<span class="map-sub">knx-mqtt, ETS oder anderes Programm</span>')];
+        });
+      } else {
+        rows = (t.free || []).map(a => [a, '<span class="pill ok">frei</span>']);
+        if (!rows.length) rows = [['-', 'kein freier Tunnel; eingerichtete Adressen nicht lesbar']];
+      }
+      tb.innerHTML = rows.map(r => '<tr><td class="mono">' + escHtml(r[0]) + '</td><td>' + r[1] + '</td></tr>').join('');
+      warn.textContent = t.factory_default
+        ? 'Alle Tunnel haben dieselbe Adresse (' + conf[0] + '): nur EIN Tunnel nutzbar. Die Schnittstelle mit der ETS in Betrieb nehmen und jedem Tunnel eine eigene freie Adresse geben.'
+        : (conf && !(t.free || []).length ? 'Kein Tunnel frei - die ETS oder ein anderes Programm belegt alle Tunnel.' : '');
+    }
+  }
+  const a = sv.actions || [];
+  acts.innerHTML = a.length
+    ? a.slice(0, 8).map(x => escHtml(x.ts) + ' · ' + escHtml(x.text)).join('<br>') + (sv.next_attempt ? '<br><b>Nächste Prüfung: ' + escHtml(sv.next_attempt) + '</b>' : '')
+    : 'keine - knx-mqtt lief durchgehend';
+}
+let KNXGW_SV = null;
+let KNXGW_FRESH = null;
+async function checkTunnels() {
+  document.getElementById('knxgw-info').textContent = 'Schnittstelle wird abgefragt ...';
+  const r = await api('knx_tunnels', { method: 'POST' });
+  if (r.error || !r.status) { toast(r.error || 'Abfrage fehlgeschlagen', false); renderKnxGateway(KNXGW_SV); return; }
+  const st = r.status;
+  const now = new Date();
+  const p2 = n => String(n).padStart(2, '0');
+  const fresh = {
+    ts: now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) + ' ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()),
+    reachable: st.reachable, name: st.name, ia: st.ia, configured: st.configured || null,
+    free: st.free || [], used: st.used || null, factory_default: !!st.factoryDefault,
+  };
+  KNXGW_FRESH = fresh;
+  renderKnxGateway(KNXGW_SV || { gateway_checks: true, endpoint: st.host + ':' + st.port, actions: [] }, fresh);
+  toast(st.reachable ? 'Schnittstelle geprüft' : 'Schnittstelle antwortet nicht', !!st.reachable);
+}
+
 function applyHealth(h, bridgeRunning) {
   renderIncidents(h && h.incidents);
   const dots = document.querySelectorAll('#dot-health, #dot-health0');
@@ -1159,7 +1251,7 @@ async function pollStatus() {
   const e = await api('engine_status');
   if (!e.error) applyServiceStatus('engine', e);
   const b = await api('bridge_status');
-  if (!b.error) { applyServiceStatus('bridge', b); applyHealth(b.health, !!b.running); }
+  if (!b.error) { applyServiceStatus('bridge', b); applyHealth(b.health, !!b.running); KNXGW_SV = b.supervisor || null; renderKnxGateway(KNXGW_SV, KNXGW_FRESH); }
   const l = await api('api_log');
   const el = document.getElementById('log-api');
   if (el && l.log !== undefined) el.textContent = l.log;

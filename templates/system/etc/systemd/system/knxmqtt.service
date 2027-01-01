@@ -11,8 +11,16 @@ Type=simple
 # das ohne WorkingDirectory/Environment hier nie gefunden wird).
 Environment=KNX_MQTT_CONFIG=REPLACELBPCONFIGDIR/config.yaml
 ExecStart=REPLACELBPBINDIR/knx-mqtt
+# Nur noch Sicherheitsnetz, falls die Bridge selbst ausfaellt: die Bridge
+# (KNX-Waechter) prueft vor jedem Start, ob das Gateway antwortet und ein
+# Tunnel frei ist. Frueher hier RestartSec=5 - gegen ein Gateway ohne freien
+# Tunnel ein sinnloser Dauerneustart (2027-01-01: 9 Neustarts in einer
+# Stunde). Wachsend von 1 auf 10 min (systemd >= 254; aeltere Versionen
+# ignorieren RestartSteps/RestartMaxDelaySec und bleiben bei 60 s).
 Restart=on-failure
-RestartSec=5
+RestartSec=60
+RestartSteps=4
+RestartMaxDelaySec=600
 StandardOutput=append:REPLACELBPLOGDIR/knxmqtt.log
 StandardError=append:REPLACELBPLOGDIR/knxmqtt.log
 User=loxberry

@@ -121,8 +121,30 @@ Die Strukturdatei wird wie beim UUID-Picker bis zu 1 h zwischengespeichert;
   (`/dev/shm/knxmqtt-incidents.json`, uebersteht Plugin-Updates und
   Bridge-Neustarts, keinen Reboot). Alle Zeilen in `bridge.log` tragen
   Datum und Uhrzeit. Bei KNX-Aussetzern zusaetzlich in `knxmqtt.log` nach
-  `Lost connection to KNX` suchen: dann hat das Gateway den Tunnel beendet
-  (aeltere KNX/IP-Schnittstellen erlauben oft nur eine Tunnelverbindung).
+  `Lost connection to KNX` suchen: dann hat das Gateway den Tunnel beendet.
+- **KNX-Waechter** (`bin/knxgw.js`, `KnxSupervisor`): knx-mqtt beendet sich,
+  wenn der Tunnelaufbau scheitert (auch bei `E_NO_MORE_CONNECTIONS`, das es
+  nur als "response timeout" meldet). Die Bridge prueft dann vor jedem
+  (Neu-)Start direkt am Gateway, ob es antwortet und ein Tunnel frei ist,
+  und wartet sonst zunehmend laenger (30 s, 1 min, 2 min, dann 5 min). Laeuft
+  knx-mqtt, kommt aber laenger als `knx_timeout` kein Telegramm, wird es
+  einmal neu gestartet. systemd startet knx-mqtt nur noch als Sicherheitsnetz
+  (1-10 min, `RestartSteps`). Die Status-Seite zeigt die eingerichteten
+  Tunneladressen (KNXnet/IP-Geraeteverwaltung, PID 53), welche frei/belegt
+  sind, eine Warnung bei Werkseinstellung (alle Tunnel gleiche Adresse, z.B.
+  15.15.255 = nur ein Tunnel nutzbar) und die letzten Eingriffe.
+
+### KNX/IP-Schnittstelle
+
+Funktioniert mit jeder KNXnet/IP-Schnittstelle bzw. jedem KNX/IP-Router
+(Tunneling). Die Schnittstelle muss mit der ETS in Betrieb genommen sein:
+physikalische Adresse passend zur Linie, fuer jeden Tunnel eine eigene freie
+Adresse und eine feste IP-Adresse. Beispiel Gira KNX IP-Schnittstelle 2168 00:
+4 Tunnel, im Auslieferungszustand alle mit 15.15.255 - dann ist nur einer
+nutzbar. Bei dieser Applikation zeigt die ETS 6 keinen Parameter fuer die
+Tunneladressen; sie sind die Geraeteeigenschaft "zusaetzliche physikalische
+Adressen" (KNXnet/IP-Parameterobjekt, PID 53) und lassen sich ueber die
+KNXnet/IP-Geraeteverwaltung setzen.
 
 Hinweis zu knx-mqtt: es veroeffentlicht eingehende GroupValueRead-Telegramme
 (entgegen seinem README) auf dem normalen Werte-Topic mit leerem Payload.

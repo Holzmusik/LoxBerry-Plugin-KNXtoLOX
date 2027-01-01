@@ -158,3 +158,31 @@ test('Stoerungsprotokoll', () => {
   assert.equal(t2.list[0].end, 99);
   assert.equal(t2.list[0].endedBy, 'Bridge neu gestartet');
 });
+
+test('KNX-Waechter: wann eingreifen', () => {
+  const s = new L.KnxSupervisor();
+  const base = { serviceState: 'active', serviceSince: 1000, lastKnxRx: 100000, now: 110000, knxTimeoutSec: 120 };
+  assert.equal(s.need(base), null, 'laeuft und Telegramme kommen');
+  assert.equal(s.need({ ...base, serviceState: undefined }), null, 'Zustand unbekannt');
+  assert.equal(s.need({ ...base, serviceState: 'activating' }), 'knx-mqtt activating');
+  assert.equal(s.need({ ...base, serviceState: 'failed' }), 'knx-mqtt failed');
+  assert.match(s.need({ ...base, lastKnxRx: 0, now: 200000 }), /seit 199 s kein KNX-Telegramm/);
+  assert.equal(s.need({ ...base, lastKnxRx: 0, serviceSince: 150000, now: 200000 }), null, 'gerade erst gestartet');
+  assert.equal(s.need({ ...base, lastKnxRx: 0, now: 200000, knxTimeoutSec: 0 }), null, 'Timeout aus');
+});
+
+test('KNX-Waechter: wachsende Wartezeit', () => {
+  const s = new L.KnxSupervisor();
+  assert.equal(s.due(0), true);
+  assert.deepEqual([s.schedule(0), s.schedule(0), s.schedule(0), s.schedule(0), s.schedule(0)], [30, 60, 120, 300, 300]);
+  assert.equal(s.due(299000), false);
+  assert.equal(s.due(300000), true);
+  s.reset();
+  assert.equal(s.schedule(0), 30, 'nach Erfolg wieder von vorn');
+});
+
+test('systemd-Zeitstempel', () => {
+  assert.equal(L.parseSystemdTime('Fri 2027-01-01 21:55:24 CET'), new Date(2027, 0, 1, 21, 55, 24).getTime());
+  assert.equal(L.parseSystemdTime(''), null);
+  assert.equal(L.parseSystemdTime('n/a'), null);
+});
