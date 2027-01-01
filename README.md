@@ -115,6 +115,14 @@ Die Strukturdatei wird wie beim UUID-Picker bis zu 1 h zwischengespeichert;
   Antwort beweist den ganzen Weg bis zum Bus-Geraet. Nur dann zaehlt die Bridge auf
   dem virtuellen Eingang `heartbeat_uuid` hoch; Loxone ueberwacht den
   Zaehler per Watchdog. Zustand auch auf der Status-Seite.
+- **Stoerungsprotokoll:** Beginn, Ende, Gruende und der Zustand beim Beginn
+  (letztes KNX-Telegramm, MQTT, Loxone, knx-mqtt) jeder Stoerung, je eine
+  Zeile in `bridge.log` und die letzten 20 auf der Status-Seite
+  (`/dev/shm/knxmqtt-incidents.json`, uebersteht Plugin-Updates und
+  Bridge-Neustarts, keinen Reboot). Alle Zeilen in `bridge.log` tragen
+  Datum und Uhrzeit. Bei KNX-Aussetzern zusaetzlich in `knxmqtt.log` nach
+  `Lost connection to KNX` suchen: dann hat das Gateway den Tunnel beendet
+  (aeltere KNX/IP-Schnittstellen erlauben oft nur eine Tunnelverbindung).
 
 Hinweis zu knx-mqtt: es veroeffentlicht eingehende GroupValueRead-Telegramme
 (entgegen seinem README) auf dem normalen Werte-Topic mit leerem Payload.

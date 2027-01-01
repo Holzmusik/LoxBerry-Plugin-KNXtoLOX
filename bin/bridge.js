@@ -7,6 +7,7 @@ const mqtt = require('mqtt');
 const dptCodec = require('./dptCodec');
 const {
   toBool, toInterval, LoxChangeFilter, EchoGuard, ReadQueue, assessHealth, isGroupAddress, valueTopicAddr,
+  IncidentTracker,
 } = require('./bridgeLogic');
 const { execFile } = require('child_process');
 const loxberrylog = require('./loxberrylog');
@@ -51,6 +52,10 @@ const PATHS = {
   loxValues: '/dev/shm/knxmqtt-loxvalues.json',
   // Gesamtzustand fuer die Status-Seite (Punkt 8), von api.cgi gelesen.
   health: '/dev/shm/knxmqtt-health.json',
+  // Stoerungsprotokoll (Beginn/Ende/Grund). /dev/shm uebersteht ein
+  // Plugin-Update (dabei legt LoxBerry den Log-Ordner neu an), aber keinen
+  // Reboot.
+  incidents: '/dev/shm/knxmqtt-incidents.json',
   // Letzte Werte je Zuordnung fuer die Seite "Zuordnungen" (api.cgi
   // action=mappings): was kam zuletzt vom Bus, was ging an Loxone, welcher
   // Loxone-Zustand kam, was ging auf den Bus - jeweils mit Zeit.
@@ -80,6 +85,14 @@ function localTimestamp() {
 function localTimestampOf(d) {
   return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
     pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+}
+
+// Jede Logzeile mit Datum und Uhrzeit: bridge.log hatte bisher keine
+// Zeitstempel, ein Ausfall liess sich darin zeitlich nicht finden
+// (2027-01-01, Stoerung um 19:49).
+for (const m of ['log', 'info', 'warn', 'error']) {
+  const orig = console[m].bind(console);
+  console[m] = (...args) => orig(localTimestamp(), ...args);
 }
 
 function recordActivity(direction, addr, dpt, value, labelOverride) {
@@ -639,6 +652,18 @@ async function main() {
       knxServiceState = out || (err && err.code === 'ENOENT' ? undefined : 'unbekannt');
     });
   }
+  const incidents = new IncidentTracker(20);
+  try {
+    incidents.load(JSON.parse(fs.readFileSync(PATHS.incidents, 'utf8')), Date.now());
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.warn('[heartbeat] Konnte Stoerungsprotokoll nicht laden:', e.message);
+  }
+  function saveIncidents() {
+    try { fs.writeFileSync(PATHS.incidents, JSON.stringify(incidents.list)); }
+    catch (e) { console.warn('[heartbeat] Konnte Stoerungsprotokoll nicht speichern:', e.message); }
+  }
+  const hhmmss = (ms) => localTimestampOf(new Date(ms)).slice(11);
+
   function heartbeatTick() {
     pollKnxService();
     const health = assessHealth({
@@ -653,9 +678,28 @@ async function main() {
     if (health.ok && hbUuid) {
       hbCounter = hbCounter >= 99999 ? 1 : hbCounter + 1;
       sendToLoxone(hbUuid, hbCounter);
-    } else if (!health.ok) {
-      console.warn(`[heartbeat] gestoert: ${health.reasons.join(', ')}`);
     }
+    // Beginn, neue Gruende und Ende einer Stoerung je EINE Zeile (statt wie
+    // bisher alle 30 s dieselbe), mit dem Zustand zum Zeitpunkt des Beginns.
+    const ev = incidents.update(health, Date.now(), {
+      mqtt: mqttClient.connected,
+      lox: loxAuthorized,
+      lox_states: loxStates,
+      knx_service: knxServiceState || null,
+      last_knx_rx: lastKnxRx ? localTimestampOf(new Date(lastKnxRx)) : null,
+      last_knx_addr: lastKnxAddr || null,
+    });
+    if (ev && ev.type === 'start') {
+      const d = ev.incident.detail;
+      console.warn(`[heartbeat] STOERUNG: ${health.reasons.join(', ')} | letztes KNX-Telegramm ${d.last_knx_rx || 'keines'}` +
+        `${d.last_knx_addr ? ' von ' + d.last_knx_addr : ''}, MQTT ${d.mqtt ? 'ok' : 'getrennt'}, Loxone ${d.lox ? (d.lox_states ? 'ok' : 'ohne Zustaende') : 'getrennt'}, knx-mqtt ${d.knx_service || '?'}`);
+    } else if (ev && ev.type === 'change') {
+      console.warn(`[heartbeat] Stoerung, zusaetzlich: ${ev.added.join(', ')}`);
+    } else if (ev && ev.type === 'end') {
+      const i = ev.incident;
+      console.log(`[heartbeat] wieder ok nach ${Math.round((i.end - i.start) / 1000)} s (Stoerung seit ${hhmmss(i.start)}: ${i.reasons.join(', ')})`);
+    }
+    if (ev) saveIncidents();
     // Erst bewerten, dann die naechste Pruef-Leseanfrage stellen: jeder Tick
     // beurteilt die Antwort auf die Anfrage des vorherigen Ticks.
     if (probeAddr) readQueue.enqueue(probeAddr);
@@ -672,6 +716,14 @@ async function main() {
         last_knx_addr: lastKnxAddr || null,
         knx_timeout: knxTimeoutSec,
         probe_addr: probeAddr || null,
+        incidents: incidents.list.map(i => ({
+          start: localTimestampOf(new Date(i.start)),
+          end: i.end != null ? localTimestampOf(new Date(i.end)) : null,
+          duration_s: i.end != null ? Math.round((i.end - i.start) / 1000) : Math.round((Date.now() - i.start) / 1000),
+          reasons: i.reasons,
+          ended_by: i.endedBy || null,
+          detail: i.detail || {},
+        })),
         heartbeat_uuid: hbUuid || null,
         heartbeat_counter: hbCounter,
       }));

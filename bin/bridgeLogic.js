@@ -176,7 +176,59 @@ function valueTopicAddr(prefix, topic) {
   return GA_RE.test(rest) ? rest : null;
 }
 
+// ── Stoerungsprotokoll ──────────────────────────────────────────────────────
+// Haelt Beginn, Ende und Gruende jeder Stoerung fest (neueste zuerst, max.
+// `max` Eintraege), damit sich ein Ausfall auch Stunden spaeter noch
+// nachvollziehen laesst - ohne im Log suchen zu muessen (2027-01-01: Ausfall
+// um 19:49, das Log war nach dem Plugin-Update weg). Zeiten in ms.
+//   update() liefert { type: 'start' | 'change' | 'end', incident } oder null.
+class IncidentTracker {
+  constructor(max = 20) {
+    this.max = max;
+    this.list = [];
+    this.open = null;
+  }
+
+  // Liste vom vorherigen Bridge-Lauf uebernehmen. Eine dort noch offene
+  // Stoerung endete spaetestens mit dem Neustart - so vermerkt.
+  load(arr, now) {
+    if (!Array.isArray(arr)) return;
+    this.list = arr.filter(i => i && typeof i.start === 'number').slice(0, this.max);
+    for (const i of this.list) {
+      if (i.end == null) { i.end = now; i.endedBy = 'Bridge neu gestartet'; }
+    }
+  }
+
+  update(health, now, detail) {
+    if (!health.ok) {
+      if (!this.open) {
+        this.open = { start: now, end: null, reasons: health.reasons.slice(), detail: detail || {} };
+        this.list.unshift(this.open);
+        if (this.list.length > this.max) this.list.length = this.max;
+        return { type: 'start', incident: this.open };
+      }
+      // Vergleich ohne Zahlen: "seit 125 s kein KNX-Telegramm" und "seit
+      // 155 s ..." sind derselbe Grund, nur spaeter.
+      const key = r => r.replace(/\d+/g, '#');
+      const known = this.open.reasons.map(key);
+      const added = health.reasons.filter(r => !known.includes(key(r)));
+      if (added.length) {
+        this.open.reasons.push(...added);
+        return { type: 'change', incident: this.open, added };
+      }
+      return null;
+    }
+    if (this.open) {
+      const inc = this.open;
+      inc.end = now;
+      this.open = null;
+      return { type: 'end', incident: inc };
+    }
+    return null;
+  }
+}
+
 module.exports = {
   toBool, toInterval, sameValue, LoxChangeFilter, EchoGuard, ReadQueue, assessHealth,
-  isGroupAddress, valueTopicAddr,
+  isGroupAddress, valueTopicAddr, IncidentTracker,
 };

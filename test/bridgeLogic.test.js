@@ -131,3 +131,30 @@ test('knx-mqtt-Topics', () => {
   assert.equal(L.isGroupAddress('1.2.1'), false);
   assert.equal(L.isGroupAddress(''), false);
 });
+
+test('Stoerungsprotokoll', () => {
+  const t = new L.IncidentTracker(3);
+  const ok = { ok: true, reasons: [] };
+  const bad = (...r) => ({ ok: false, reasons: r });
+  assert.equal(t.update(ok, 1000), null, 'ok ohne offene Stoerung');
+  const s = t.update(bad('seit 125 s kein KNX-Telegramm'), 2000, { last_knx_addr: '0/0/24' });
+  assert.equal(s.type, 'start');
+  assert.equal(t.update(bad('seit 155 s kein KNX-Telegramm'), 3000), null, 'gleicher Grund, anderer Text -> nur ein Eintrag');
+  const c = t.update(bad('Loxone nicht verbunden'), 4000);
+  assert.equal(c.type, 'change');
+  const e = t.update(ok, 5000);
+  assert.equal(e.type, 'end');
+  assert.equal(e.incident.end - e.incident.start, 3000);
+  assert.equal(t.list.length, 1);
+  assert.deepEqual(t.list[0].detail, { last_knx_addr: '0/0/24' });
+  // Begrenzung auf max Eintraege, neueste zuerst
+  for (let i = 0; i < 5; i++) { t.update(bad('x' + i), 10000 + i * 10); t.update(ok, 10005 + i * 10); }
+  assert.equal(t.list.length, 3);
+  assert.deepEqual(t.list[0].reasons, ['x4']);
+  // Laden: offene Stoerung vom vorherigen Lauf wird geschlossen
+  const t2 = new L.IncidentTracker(3);
+  t2.load(JSON.parse(JSON.stringify([{ start: 1, end: null, reasons: ['a'] }, { start: 0, end: 1, reasons: ['b'] }, 'kaputt'])), 99);
+  assert.equal(t2.list.length, 2);
+  assert.equal(t2.list[0].end, 99);
+  assert.equal(t2.list[0].endedBy, 'Bridge neu gestartet');
+});

@@ -515,6 +515,16 @@ print <<'HTML';
       <div class="health-reasons" id="health-reasons"></div>
     </div>
     <div class="card">
+      <div class="card-title">Letzte Störungen</div>
+      <div class="hint">Beginn, Dauer und Grund der letzten 20 Störungen. Bleibt auch über ein Plugin-Update und einen Neustart der Bridge erhalten, nicht über einen Neustart des LoxBerry.</div>
+      <div style="overflow-x:auto; margin-top:10px">
+        <table class="ga-table">
+          <thead><tr><th>Beginn</th><th>Dauer</th><th>Grund</th><th>Zustand beim Beginn</th></tr></thead>
+          <tbody id="incidents-tbody"><tr><td colspan="4" class="hint">keine Störungen seit dem letzten Neustart des LoxBerry</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
       <div class="card-title">Live-Aktivitaet</div>
       <div class="hint">Letzte 50 Gruppenadressen-Ereignisse in beide Richtungen (nur konfigurierte Adressen) - aeltere Eintraege fallen automatisch raus, die Liste waechst also nie unbegrenzt.</div>
       <div style="overflow:auto; max-height:340px; margin-top:10px">
@@ -588,7 +598,7 @@ let GA_ROWS = [];
 // Neuinstallation tatsaechlich der neue Stand geladen wurde - haeufigste
 // Fehlerquelle beim Debuggen "aus der Ferne" ist sonst der Browser-Cache
 // oder ein vergessener Reinstall.
-const UI_BUILD = '2026-12-31-1';
+const UI_BUILD = '2027-01-01-1';
 console.log('[KNXtoLOX] index.cgi UI_BUILD=' + UI_BUILD);
 
 // Client-seitiger Mitschnitt jeder api()/uploadForm()-Anfrage - sichtbar auf
@@ -1066,7 +1076,30 @@ function toggleLog(name) {
   btn.textContent = show ? 'Log verbergen ▴' : 'Log anzeigen ▾';
 }
 
+function renderIncidents(list) {
+  const tb = document.getElementById('incidents-tbody');
+  if (!tb) return;
+  if (!list || !list.length) { tb.innerHTML = '<tr><td colspan="4" class="hint">keine Störungen seit dem letzten Neustart des LoxBerry</td></tr>'; return; }
+  const dur = s => s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h';
+  tb.innerHTML = list.map(i => {
+    const d = i.detail || {};
+    const state = [
+      'letztes KNX-Telegramm ' + (d.last_knx_rx ? d.last_knx_rx.slice(11) + (d.last_knx_addr ? ' von ' + d.last_knx_addr : '') : 'keines'),
+      'MQTT ' + (d.mqtt === false ? 'getrennt' : 'ok'),
+      'Loxone ' + (d.lox === false ? 'getrennt' : d.lox_states === false ? 'ohne Zustände' : 'ok'),
+      'knx-mqtt ' + (d.knx_service || '?'),
+    ].join(' · ');
+    return '<tr>' +
+      '<td class="mono">' + escHtml(i.start) + '</td>' +
+      '<td class="mono">' + (i.end ? escHtml(dur(i.duration_s)) + (i.ended_by ? ' <span class="hint">(' + escHtml(i.ended_by) + ')</span>' : '') : '<b style="color:var(--danger)">läuft seit ' + escHtml(dur(i.duration_s)) + '</b>') + '</td>' +
+      '<td>' + escHtml((i.reasons || []).join(', ')) + '</td>' +
+      '<td class="map-sub">' + escHtml(state) + '</td>' +
+    '</tr>';
+  }).join('');
+}
+
 function applyHealth(h, bridgeRunning) {
+  renderIncidents(h && h.incidents);
   const dots = document.querySelectorAll('#dot-health, #dot-health0');
   const t0 = document.getElementById('txt-health0');
   const t1 = document.getElementById('txt-health');
